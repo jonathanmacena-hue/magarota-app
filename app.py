@@ -25,7 +25,7 @@ ID_PASTA_COMERCIAL = '1JKbpj5BvVtsPqGd3WSGhTMJJB1lCAXhw'
 ID_PASTA_SINCLOG = '1BCBlKTQEbwjWjVKu931dCu0BTGAAnh50'    
 
 # ==========================================
-# 2. AUTENTICAÇÃO E CACHE DE DADOS
+# 2. AUTENTICAÇÃO E FUNÇÕES BLINDADAS
 # ==========================================
 @st.cache_resource
 def autenticar_robo():
@@ -36,17 +36,33 @@ def autenticar_robo():
     gc = gspread.authorize(creds)
     return drive_service, gc
 
+def download_bulletproof(drive_service, file_id):
+    """Tenta baixar como Binário (Excel). Se falhar, tenta exportar como Google Sheets nativo."""
+    try:
+        req = drive_service.files().get_media(fileId=file_id)
+        fh = io.BytesIO()
+        downloader = MediaIoBaseDownload(fh, req)
+        while not downloader.next_chunk(): pass
+        fh.seek(0)
+        return fh
+    except Exception:
+        # Fallback: Exportar arquivo do Google Sheets para Excel (.xlsx)
+        req = drive_service.files().export_media(fileId=file_id, mimeType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+        fh = io.BytesIO()
+        downloader = MediaIoBaseDownload(fh, req)
+        while not downloader.next_chunk(): pass
+        fh.seek(0)
+        return fh
+
 @st.cache_data(ttl=3600) 
 def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
     
-    req_3p = drive_service.files().get_media(fileId=ID_MALHA_3P)
-    fh_3p = io.BytesIO()
-    down_3p = MediaIoBaseDownload(fh_3p, req_3p)
-    while not down_3p.next_chunk(): pass
-    fh_3p.seek(0)
+    # Baixa Malha 3P blindado
+    fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
     df_3p = pd.read_excel(fh_3p, sheet_name=0)
     
+    # Baixa De-Para de Filiais
     planilha = gc.open_by_key(ID_LISTA_FILIAIS)
     try:
         linhas = planilha.worksheet("DE-PARA").get_all_values()
@@ -92,12 +108,8 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
     nome_seguro = re.sub(r'[\\/*?:"<>|]', "-", f"{cliente.strip()} - {base_str}")
 
-    # --- PLANILHA COMERCIAL ---
-    req_com = drive_service.files().get_media(fileId=ID_TEMPLATE_COM)
-    fh_com = io.BytesIO()
-    down_com = MediaIoBaseDownload(fh_com, req_com)
-    while not down_com.next_chunk(): pass
-    fh_com.seek(0)
+    # --- PLANILHA COMERCIAL BLINDADA ---
+    fh_com = download_bulletproof(drive_service, ID_TEMPLATE_COM)
     wb_com = openpyxl.load_workbook(fh_com)
     
     ws_req = wb_com['REQUISITOS_COLETA']
@@ -125,12 +137,8 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     drive_service.files().create(body={'name': nome_arq_com, 'parents': [ID_PASTA_COMERCIAL]}, media_body=media_com).execute()
     os.remove(nome_arq_com)
 
-    # --- PLANILHA SINCLOG ---
-    req_sin = drive_service.files().get_media(fileId=ID_TEMPLATE_SINCLOG)
-    fh_sin = io.BytesIO()
-    down_sin = MediaIoBaseDownload(fh_sin, req_sin)
-    while not down_sin.next_chunk(): pass
-    fh_sin.seek(0)
+    # --- PLANILHA SINCLOG BLINDADA ---
+    fh_sin = download_bulletproof(drive_service, ID_TEMPLATE_SINCLOG)
     wb_sin = openpyxl.load_workbook(fh_sin)
     ws_sin = wb_sin.active
     
@@ -162,7 +170,6 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 # ==========================================
 tab_individual, tab_lote = st.tabs(["👤 Geração Individual", "📂 Geração em Lote (Excel)"])
 
-# ----- ABA 1: INDIVIDUAL -----
 with tab_individual:
     st.subheader("Dados da Operação")
     col1, col2, col3 = st.columns(3)
@@ -187,13 +194,15 @@ with tab_individual:
             st.error("⚠️ Preencha os campos obrigatórios: Cliente e Base Origem!")
         else:
             with st.spinner('Acessando malha e gerando arquivos no Google Drive... (Isso pode levar alguns segundos)'):
-                sucesso, msg = gerar_proposta(cliente_ui, cd_origem_ui, base_origem_ui, uf_origem_ui, cidade_origem_ui, hora_coleta_ui, regra_prazo_ui, servico_ui)
-                if sucesso:
-                    st.success(msg)
-                else:
-                    st.error(msg)
+                try:
+                    sucesso, msg = gerar_proposta(cliente_ui, cd_origem_ui, base_origem_ui, uf_origem_ui, cidade_origem_ui, hora_coleta_ui, regra_prazo_ui, servico_ui)
+                    if sucesso:
+                        st.success(msg)
+                    else:
+                        st.error(msg)
+                except Exception as e:
+                    st.error(f"❌ Erro Crítico: Verifique se o robô tem permissão nas pastas. (Detalhe: {e})")
 
-# ----- ABA 2: EM LOTE -----
 with tab_lote:
     st.subheader("Processamento em Massa via Excel")
     st.info("Suba sua planilha no mesmo formato do modelo (Colunas: Cliente, CD Origem, Origem 3P, UF Origem, Cidade Origem, Hora Coleta, Regra, Servico Sinclog).")
@@ -205,7 +214,6 @@ with tab_lote:
         st.dataframe(df_lote.head(5)) 
         
         if st.button("🚀 Processar Lote Completo"):
-            # Substituído st.progress por st.info estático para blindar contra bugs do tradutor do navegador
             msg_status = st.info("Iniciando processamento em lote. Aguarde...")
             
             sucessos = 0
@@ -220,12 +228,15 @@ with tab_lote:
                 regra_val = str(row.get('Regra', '0'))
                 serv_val = str(row.get('Servico Sinclog', 'ENT_CONV'))
                 
-                suc, _ = gerar_proposta(
-                    cli, cd_val, base_val,
-                    str(row.get('UF Origem', '')), str(row.get('Cidade Origem', '')), 
-                    str(row.get('Hora Coleta', '')), regra_val, serv_val
-                )
-                if suc: sucessos += 1
+                try:
+                    suc, _ = gerar_proposta(
+                        cli, cd_val, base_val,
+                        str(row.get('UF Origem', '')), str(row.get('Cidade Origem', '')), 
+                        str(row.get('Hora Coleta', '')), regra_val, serv_val
+                    )
+                    if suc: sucessos += 1
+                except Exception as e:
+                    st.error(f"Erro ao processar {cli}: {e}")
             
-            msg_status.empty() # Remove a caixa de loading
+            msg_status.empty() 
             st.success(f"🎉 Lote finalizado! {sucessos} clientes gerados com sucesso no Drive.")
