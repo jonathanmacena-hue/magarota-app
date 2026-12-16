@@ -188,7 +188,8 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
 with st.sidebar:
     # Logo Oficial da Magalu
-    st.image("https://logodownload.org/wp-content/uploads/2014/07/magazine-luiza-logo-1.png", use_column_width=True)
+    st.image("logo.png", use_column_width=True)
+
     st.title("Menu Principal")
     
     modulo_selecionado = st.radio(
