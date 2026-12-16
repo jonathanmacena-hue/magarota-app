@@ -237,6 +237,8 @@ with tab_individual:
     if st.button("🚀 Gerar Tabelas (Salvar no Drive Compartilhado)", type="primary"):
         if not cliente_ui or not base_origem_ui:
             st.error("⚠️ Preencha os campos obrigatórios: Cliente e Base Origem!")
+        elif 'COLE_AQUI' in ID_PASTA_COMERCIAL_SAIDA or 'COLE_AQUI' in ID_PASTA_SINCLOG_SAIDA:
+            st.error("⚠️ Atenção: Você esqueceu de colar os IDs das novas pastas no código do GitHub!")
         else:
             with st.spinner('Acessando malha e gerando arquivos no Google Drive... (Isso pode levar alguns segundos)'):
                 try:
@@ -250,8 +252,30 @@ with tab_individual:
 
 with tab_lote:
     st.subheader("Processamento em Massa via Excel")
-    st.info("Suba sua planilha no mesmo formato do modelo (Colunas: Cliente, CD Origem, Origem 3P, UF Origem, Cidade Origem, Hora Coleta, Regra, Servico Sinclog).")
+    st.info("Utilize a planilha modelo para preencher vários clientes de uma vez e faça o upload abaixo.")
     
+    # --- NOVO: BOTÃO DE DOWNLOAD DO MODELO ---
+    df_modelo = pd.DataFrame(columns=[
+        'Cliente', 'CD Origem', 'Origem 3P', 'UF Origem', 'Cidade Origem', 
+        'Hora Coleta', 'Regra', 'Servico Sinclog'
+    ])
+    # Linha de exemplo para orientar a equipe
+    df_modelo.loc[0] = ['Exemplo LTDA', '300', 'HOSA', 'SP', 'SÃO PAULO', '14:00', '1', 'ENT_CONV']
+    
+    buffer_modelo = io.BytesIO()
+    with pd.ExcelWriter(buffer_modelo, engine='openpyxl') as writer:
+        df_modelo.to_excel(writer, index=False, sheet_name='Fila_Lote')
+    buffer_modelo.seek(0)
+    
+    st.download_button(
+        label="⬇️ Baixar Planilha Modelo",
+        data=buffer_modelo,
+        file_name="Modelo_Fila_Propostas.xlsx",
+        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    )
+    st.markdown("---")
+    
+    # Upload do Lote preenchido
     arquivo_lote = st.file_uploader("Suba sua planilha preenchida (.xlsx):", type=["xlsx"])
     
     if arquivo_lote is not None:
@@ -259,33 +283,36 @@ with tab_lote:
         st.dataframe(df_lote.head(5)) 
         
         if st.button("🚀 Processar Lote Completo"):
-            msg_status = st.info("Iniciando processamento em lote. Aguarde...")
-            
-            sucessos = 0
-            for i, row in df_lote.iterrows():
-                cli = str(row.get('Cliente', ''))
-                if cli == 'nan' or not cli: continue
+            if 'COLE_AQUI' in ID_PASTA_COMERCIAL_SAIDA or 'COLE_AQUI' in ID_PASTA_SINCLOG_SAIDA:
+                st.error("⚠️ Atenção: Você esqueceu de colar os IDs das novas pastas no código do GitHub!")
+            else:
+                msg_status = st.info("Iniciando processamento em lote. Aguarde...")
                 
-                msg_status.info(f"⏳ Processando cliente {i+1} de {len(df_lote)}: Gerando **{cli}**...")
+                sucessos = 0
+                for i, row in df_lote.iterrows():
+                    cli = str(row.get('Cliente', ''))
+                    if cli == 'nan' or not cli: continue
+                    
+                    msg_status.info(f"⏳ Processando cliente {i+1} de {len(df_lote)}: Gerando **{cli}**...")
+                    
+                    cd_val = str(row.get('CD Origem', '')).replace('.0', '')
+                    base_val = str(row.get('Origem 3P', ''))
+                    regra_val = str(row.get('Regra', '0'))
+                    serv_val = str(row.get('Servico Sinclog', 'ENT_CONV'))
+                    if serv_val.lower() == 'nan': serv_val = ""
+                    
+                    try:
+                        suc, msg = gerar_proposta(
+                            cli, cd_val, base_val,
+                            str(row.get('UF Origem', '')), str(row.get('Cidade Origem', '')), 
+                            str(row.get('Hora Coleta', '')), regra_val, serv_val
+                        )
+                        if suc: 
+                            sucessos += 1
+                        else:
+                            st.warning(f"Aviso em {cli}: {msg}")
+                    except Exception as e:
+                        st.error(f"Erro ao processar {cli}: {e}")
                 
-                cd_val = str(row.get('CD Origem', '')).replace('.0', '')
-                base_val = str(row.get('Origem 3P', ''))
-                regra_val = str(row.get('Regra', '0'))
-                serv_val = str(row.get('Servico Sinclog', 'ENT_CONV'))
-                if serv_val.lower() == 'nan': serv_val = ""
-                
-                try:
-                    suc, msg = gerar_proposta(
-                        cli, cd_val, base_val,
-                        str(row.get('UF Origem', '')), str(row.get('Cidade Origem', '')), 
-                        str(row.get('Hora Coleta', '')), regra_val, serv_val
-                    )
-                    if suc: 
-                        sucessos += 1
-                    else:
-                        st.warning(f"Aviso em {cli}: {msg}")
-                except Exception as e:
-                    st.error(f"Erro ao processar {cli}: {e}")
-            
-            msg_status.empty() 
-            st.success(f"🎉 Lote finalizado! {sucessos} clientes gerados com sucesso no Drive Compartilhado.")
+                msg_status.empty() 
+                st.success(f"🎉 Lote finalizado! {sucessos} clientes gerados com sucesso no Drive Compartilhado.")
