@@ -10,28 +10,20 @@ import os
 import re
 
 # ==========================================
-# 1. CONFIGURAÇÕES VISUAIS DO SITE
+# CONFIGURAÇÃO DA PÁGINA (Deve ser a 1ª linha)
 # ==========================================
-st.set_page_config(page_title="Magarota | Fila de Propostas", page_icon="📦", layout="wide")
-st.title("📦 Gerador de Propostas - Inteligência Logística")
-st.markdown("Crie novas tabelas de abrangência (Comercial e Sinclog) e salve diretamente em um Drive Compartilhado.")
+st.set_page_config(page_title="Magarota | Logística", page_icon="🚚", layout="wide")
 
 # ==========================================
-# 🎯 IDs DO DRIVE (A MÁGICA DA SEPARAÇÃO)
+# VARIÁVEIS GLOBAIS E AUTENTICAÇÃO
 # ==========================================
-# 1. Pastas de LEITURA (Ficam no seu "Meu Drive" antigo - Não mude)
 ID_MALHA_3P = '1UsSEmgORkGXEl_SXLTMeseYh4koIH3Jy'
 ID_LISTA_FILIAIS = '1pnFQPsfy1sJVFm04SmNmBtdXM-62Fcfgy8auj2q_Bg8'
 ID_TEMPLATE_COM = '19mtJ7SD0urLs8Bw-UOCvloTDpBCfBUig'
 ID_TEMPLATE_SINCLOG = '1HMobofD5nGk5NYB_bHH560PSbDPNRPAn'
-
-# 2. Pastas de SAÍDA (No Drive Compartilhado)
 ID_PASTA_COMERCIAL_SAIDA = '1zkWgwXiGi2TMk4WzAl_lm84kwkmskuZ4' 
-ID_PASTA_SINCLOG_SAIDA = '1SYoBmqKIm7KlqBC6E1lnoGOe2qo0Y4du'    
+ID_PASTA_SINCLOG_SAIDA = '1SYoBmqKIm7KlqBC6E1lnoGOe2qo0Y4du'
 
-# ==========================================
-# 2. AUTENTICAÇÃO E FUNÇÕES BLINDADAS
-# ==========================================
 @st.cache_resource
 def autenticar_robo():
     chave_dict = dict(st.secrets["gcp_service_account"])
@@ -60,16 +52,13 @@ def download_bulletproof(drive_service, file_id):
 @st.cache_data(ttl=3600) 
 def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
-    
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
     xls_3p = pd.ExcelFile(fh_3p)
-    
     aba_alvo = xls_3p.sheet_names[0]
     for aba in xls_3p.sheet_names:
         if 'TABELA' in aba.upper() or '3P' in aba.upper() or 'ABRANG' in aba.upper():
             aba_alvo = aba
             break
-            
     df_3p = pd.read_excel(xls_3p, sheet_name=aba_alvo)
     df_3p.columns = [str(c).strip().upper() for c in df_3p.columns]
     
@@ -81,12 +70,8 @@ def carregar_bases_referencia():
         df_depara.columns = [str(c).strip().upper() for c in df_depara.columns]
     except:
         df_depara = pd.DataFrame()
-        
     return df_3p, df_depara
 
-# ==========================================
-# 3. MOTOR DE GERAÇÃO
-# ==========================================
 def formatar_cep(cep_bruto):
     if pd.isna(cep_bruto): return ""
     cep_str = str(cep_bruto).replace('.0', '').strip()
@@ -121,7 +106,6 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     col_geocom_sin = next((c for c in df_filtrado.columns if 'GEOCOM' in c and 'SINC' in c), 'GEOCOM SINCLOG')
     col_ibge = next((c for c in df_filtrado.columns if 'IBGE' in c), 'IBGE')
     col_risco_sin = next((c for c in df_filtrado.columns if 'RISCO' in c and 'SINC' in c), 'CLASSIFICAÇÃO DE RISCO SINCLOG')
-    
     col_risco_atu = next((c for c in df_filtrado.columns if 'RISCO' in c and 'ATUAL' in c), None)
     if not col_risco_atu: col_risco_atu = next((c for c in df_filtrado.columns if 'RISCO' in c and 'SINC' not in c), 'CLASSIFICAÇÃO DE RISCO ATUAL')
 
@@ -143,13 +127,11 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
     nome_seguro = re.sub(r'[\\/*?:"<>|]', "-", f"{cliente.strip()} - {base_str}")
 
-    # --- PLANILHA COMERCIAL (SALVA NO DRIVE COMPARTILHADO) ---
+    # Comercial
     fh_com = download_bulletproof(drive_service, ID_TEMPLATE_COM)
     wb_com = openpyxl.load_workbook(fh_com)
-    
     ws_req = wb_com['REQUISITOS_COLETA']
     ws_req['A2'], ws_req['B2'], ws_req['C2'], ws_req['D2'], ws_req['E2'] = "NOVA", cliente, cidade_origem, hora_coleta, base_origem
-    
     ws_abr = wb_com['Abrangencia']
     for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
         ws_abr.cell(row=idx, column=1, value=cidade_origem)
@@ -169,19 +151,13 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     nome_arq_com = f"Fila de Proposta - {nome_seguro}.xlsx"
     wb_com.save(nome_arq_com)
     media_com = MediaFileUpload(nome_arq_com, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    
-    drive_service.files().create(
-        body={'name': nome_arq_com, 'parents': [ID_PASTA_COMERCIAL_SAIDA]}, 
-        media_body=media_com,
-        supportsAllDrives=True
-    ).execute()
+    drive_service.files().create(body={'name': nome_arq_com, 'parents': [ID_PASTA_COMERCIAL_SAIDA]}, media_body=media_com, supportsAllDrives=True).execute()
     os.remove(nome_arq_com)
 
-    # --- PLANILHA SINCLOG (SALVA NO DRIVE COMPARTILHADO) ---
+    # Sinclog
     fh_sin = download_bulletproof(drive_service, ID_TEMPLATE_SINCLOG)
     wb_sin = openpyxl.load_workbook(fh_sin)
     ws_sin = wb_sin.active
-    
     for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
         ws_sin.cell(row=idx, column=1, value=formatar_cep(row.get(col_cepinc)))
         ws_sin.cell(row=idx, column=2, value=formatar_cep(row.get(col_cepfim)))
@@ -200,119 +176,127 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     nome_arq_sin = f"Fila de Proposta - {nome_seguro} (Sinclog).xlsx"
     wb_sin.save(nome_arq_sin)
     media_sin = MediaFileUpload(nome_arq_sin, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    
-    drive_service.files().create(
-        body={'name': nome_arq_sin, 'parents': [ID_PASTA_SINCLOG_SAIDA]}, 
-        media_body=media_sin,
-        supportsAllDrives=True
-    ).execute()
+    drive_service.files().create(body={'name': nome_arq_sin, 'parents': [ID_PASTA_SINCLOG_SAIDA]}, media_body=media_sin, supportsAllDrives=True).execute()
     os.remove(nome_arq_sin)
 
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas com sucesso!"
 
-# ==========================================
-# 4. A INTERFACE DO SITE
-# ==========================================
-tab_individual, tab_lote = st.tabs(["👤 Geração Individual", "📂 Geração em Lote (Excel)"])
 
-with tab_individual:
-    st.subheader("Dados da Operação")
-    col1, col2, col3 = st.columns(3)
-    
-    with col1:
-        cliente_ui = st.text_input("Cliente:", placeholder="Ex: AMARO")
-        uf_origem_ui = st.selectbox("UF Origem:", ["SP", "RJ", "MG", "ES", "SC", "PR", "RS", "BA", "CE", "DF", "GO", "PE"])
-        cd_origem_ui = st.selectbox("CD Origem (Apenas Números):", ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"])
-        
-    with col2:
-        cidade_origem_ui = st.text_input("Cidade de Origem:", placeholder="Ex: SÃO PAULO")
-        base_origem_ui = st.text_input("Base Origem 3P:", placeholder="Ex: HOSA")
-        
-    with col3:
-        hora_coleta_ui = st.text_input("Hora de Coleta:", placeholder="Ex: 14:00")
-        regra_prazo_ui = st.selectbox("Regra de Prazo:", ["0 (Igual ao 3P)", "1 (+1 Dia)"])
-        servico_ui = st.selectbox("Serviço Sinclog:", ["ENT_CONV", "SAME_DAY"])
-        
-    st.markdown("---")
-    if st.button("🚀 Gerar Tabelas (Salvar no Drive Compartilhado)", type="primary"):
-        if not cliente_ui or not base_origem_ui:
-            st.error("⚠️ Preencha os campos obrigatórios: Cliente e Base Origem!")
-        elif 'COLE_AQUI' in ID_PASTA_COMERCIAL_SAIDA or 'COLE_AQUI' in ID_PASTA_SINCLOG_SAIDA:
-            st.error("⚠️ Atenção: Você esqueceu de colar os IDs das novas pastas no código do GitHub!")
-        else:
-            with st.spinner('Acessando malha e gerando arquivos no Google Drive... (Isso pode levar alguns segundos)'):
-                try:
-                    sucesso, msg = gerar_proposta(cliente_ui, cd_origem_ui, base_origem_ui, uf_origem_ui, cidade_origem_ui, hora_coleta_ui, regra_prazo_ui, servico_ui)
-                    if sucesso:
-                        st.success(msg)
-                    else:
-                        st.error(msg)
-                except Exception as e:
-                    st.error(f"❌ Erro Crítico: Verifique se o robô tem permissão nas pastas. (Detalhe: {e})")
+# ==========================================
+# 4. CRIAÇÃO DO MENU LATERAL (SIDEBAR) E TELAS
+# ==========================================
 
-with tab_lote:
-    st.subheader("Processamento em Massa via Excel")
-    st.info("Utilize a planilha modelo para preencher vários clientes de uma vez e faça o upload abaixo.")
+# Desenha o Menu na Lateral (Sidebar)
+with st.sidebar:
+    st.image("https://upload.wikimedia.org/wikipedia/commons/thumb/c/ca/Magazine_Luiza_logo_%282020%29.svg/800px-Magazine_Luiza_logo_%282020%29.svg.png", width=150)
+    st.title("Menu Principal")
     
-    # --- NOVO: BOTÃO DE DOWNLOAD DO MODELO ---
-    df_modelo = pd.DataFrame(columns=[
-        'Cliente', 'CD Origem', 'Origem 3P', 'UF Origem', 'Cidade Origem', 
-        'Hora Coleta', 'Regra', 'Servico Sinclog'
-    ])
-    # Linha de exemplo para orientar a equipe
-    df_modelo.loc[0] = ['Exemplo LTDA', '300', 'HOSA', 'SP', 'SÃO PAULO', '14:00', '1', 'ENT_CONV']
-    
-    buffer_modelo = io.BytesIO()
-    with pd.ExcelWriter(buffer_modelo, engine='openpyxl') as writer:
-        df_modelo.to_excel(writer, index=False, sheet_name='Fila_Lote')
-    buffer_modelo.seek(0)
-    
-    st.download_button(
-        label="⬇️ Baixar Planilha Modelo",
-        data=buffer_modelo,
-        file_name="Modelo_Fila_Propostas.xlsx",
-        mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+    modulo_selecionado = st.radio(
+        "Selecione a Ferramenta:",
+        [
+            "🏠 Tela Inicial", 
+            "📦 1. Gerador de Propostas", 
+            "🔍 2. Auditoria do Drive (Em breve)", 
+            "📊 3. Super Consolidador (Em breve)"
+        ]
     )
+    
     st.markdown("---")
+    st.caption("Desenvolvido para Inteligência Logística")
+
+
+# ==========================================
+# 5. ROTEAMENTO DAS TELAS (O que aparece no meio)
+# ==========================================
+
+if modulo_selecionado == "🏠 Tela Inicial":
+    st.title("🚚 Painel Central - Inteligência Logística")
+    st.markdown("""
+    Bem-vindo ao seu novo Portal de Automações Logísticas!
     
-    # Upload do Lote preenchido
-    arquivo_lote = st.file_uploader("Suba sua planilha preenchida (.xlsx):", type=["xlsx"])
-    
-    if arquivo_lote is not None:
-        df_lote = pd.read_excel(arquivo_lote)
-        st.dataframe(df_lote.head(5)) 
+    Navegue pelo menu lateral para acessar as ferramentas. Todas as automações criadas no laboratório (Colab) estão sendo migradas para este portal para facilitar a sua operação diária.
+    """)
+    st.info("👈 Use o menu à esquerda para começar!")
+
+elif modulo_selecionado == "📦 1. Gerador de Propostas":
+    st.title("📦 Gerador de Propostas - Inteligência Logística")
+    st.markdown("Crie novas tabelas de abrangência (Comercial e Sinclog) e salve diretamente em um Drive Compartilhado.")
+
+    tab_individual, tab_lote = st.tabs(["👤 Geração Individual", "📂 Geração em Lote (Excel)"])
+
+    with tab_individual:
+        st.subheader("Dados da Operação")
+        col1, col2, col3 = st.columns(3)
         
-        if st.button("🚀 Processar Lote Completo"):
-            if 'COLE_AQUI' in ID_PASTA_COMERCIAL_SAIDA or 'COLE_AQUI' in ID_PASTA_SINCLOG_SAIDA:
-                st.error("⚠️ Atenção: Você esqueceu de colar os IDs das novas pastas no código do GitHub!")
+        with col1:
+            cliente_ui = st.text_input("Cliente:", placeholder="Ex: AMARO")
+            uf_origem_ui = st.selectbox("UF Origem:", ["SP", "RJ", "MG", "ES", "SC", "PR", "RS", "BA", "CE", "DF", "GO", "PE"])
+            cd_origem_ui = st.selectbox("CD Origem (Apenas Números):", ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"])
+            
+        with col2:
+            cidade_origem_ui = st.text_input("Cidade de Origem:", placeholder="Ex: SÃO PAULO")
+            base_origem_ui = st.text_input("Base Origem 3P:", placeholder="Ex: HOSA")
+            
+        with col3:
+            hora_coleta_ui = st.text_input("Hora de Coleta:", placeholder="Ex: 14:00")
+            regra_prazo_ui = st.selectbox("Regra de Prazo:", ["0 (Igual ao 3P)", "1 (+1 Dia)"])
+            servico_ui = st.selectbox("Serviço Sinclog:", ["ENT_CONV", "SAME_DAY"])
+            
+        st.markdown("---")
+        if st.button("🚀 Gerar Tabelas (Salvar no Drive Compartilhado)", type="primary"):
+            if not cliente_ui or not base_origem_ui:
+                st.error("⚠️ Preencha os campos obrigatórios: Cliente e Base Origem!")
             else:
+                with st.spinner('Acessando malha e gerando arquivos no Google Drive...'):
+                    try:
+                        sucesso, msg = gerar_proposta(cliente_ui, cd_origem_ui, base_origem_ui, uf_origem_ui, cidade_origem_ui, hora_coleta_ui, regra_prazo_ui, servico_ui)
+                        if sucesso: st.success(msg)
+                        else: st.error(msg)
+                    except Exception as e:
+                        st.error(f"❌ Erro Crítico: {e}")
+
+    with tab_lote:
+        st.subheader("Processamento em Massa via Excel")
+        st.info("Utilize a planilha modelo para preencher vários clientes de uma vez e faça o upload abaixo.")
+        
+        df_modelo = pd.DataFrame(columns=['Cliente', 'CD Origem', 'Origem 3P', 'UF Origem', 'Cidade Origem', 'Hora Coleta', 'Regra', 'Servico Sinclog'])
+        df_modelo.loc[0] = ['Exemplo LTDA', '300', 'HOSA', 'SP', 'SÃO PAULO', '14:00', '1', 'ENT_CONV']
+        buffer_modelo = io.BytesIO()
+        with pd.ExcelWriter(buffer_modelo, engine='openpyxl') as writer: df_modelo.to_excel(writer, index=False, sheet_name='Fila_Lote')
+        buffer_modelo.seek(0)
+        
+        st.download_button(label="⬇️ Baixar Planilha Modelo", data=buffer_modelo, file_name="Modelo_Fila_Propostas.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        st.markdown("---")
+        
+        arquivo_lote = st.file_uploader("Suba sua planilha preenchida (.xlsx):", type=["xlsx"])
+        if arquivo_lote is not None:
+            df_lote = pd.read_excel(arquivo_lote)
+            st.dataframe(df_lote.head(5)) 
+            if st.button("🚀 Processar Lote Completo"):
                 msg_status = st.info("Iniciando processamento em lote. Aguarde...")
-                
                 sucessos = 0
                 for i, row in df_lote.iterrows():
                     cli = str(row.get('Cliente', ''))
                     if cli == 'nan' or not cli: continue
-                    
                     msg_status.info(f"⏳ Processando cliente {i+1} de {len(df_lote)}: Gerando **{cli}**...")
-                    
                     cd_val = str(row.get('CD Origem', '')).replace('.0', '')
                     base_val = str(row.get('Origem 3P', ''))
                     regra_val = str(row.get('Regra', '0'))
                     serv_val = str(row.get('Servico Sinclog', 'ENT_CONV'))
                     if serv_val.lower() == 'nan': serv_val = ""
-                    
                     try:
-                        suc, msg = gerar_proposta(
-                            cli, cd_val, base_val,
-                            str(row.get('UF Origem', '')), str(row.get('Cidade Origem', '')), 
-                            str(row.get('Hora Coleta', '')), regra_val, serv_val
-                        )
-                        if suc: 
-                            sucessos += 1
-                        else:
-                            st.warning(f"Aviso em {cli}: {msg}")
+                        suc, msg = gerar_proposta(cli, cd_val, base_val, str(row.get('UF Origem', '')), str(row.get('Cidade Origem', '')), str(row.get('Hora Coleta', '')), regra_val, serv_val)
+                        if suc: sucessos += 1
+                        else: st.warning(f"Aviso em {cli}: {msg}")
                     except Exception as e:
                         st.error(f"Erro ao processar {cli}: {e}")
-                
                 msg_status.empty() 
                 st.success(f"🎉 Lote finalizado! {sucessos} clientes gerados com sucesso no Drive Compartilhado.")
+
+elif modulo_selecionado == "🔍 2. Auditoria do Drive (Em breve)":
+    st.title("🔍 Auditoria de Nomes do Drive")
+    st.warning("Este módulo será importado do Colab em breve. A tela ficará aqui!")
+
+elif modulo_selecionado == "📊 3. Super Consolidador (Em breve)":
+    st.title("📊 Super Consolidador de Big Data")
+    st.warning("Este módulo será importado do Colab em breve. A tela ficará aqui!")
