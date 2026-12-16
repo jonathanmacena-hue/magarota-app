@@ -186,9 +186,9 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 # 4. CRIAÇÃO DO MENU LATERAL (SIDEBAR) E TELAS
 # ==========================================
 
-# Desenha o Menu na Lateral (Sidebar)
 with st.sidebar:
-    st.image("https://upload.wikimedia.org/wikipedia/commons/thumb/c/ca/Magazine_Luiza_logo_%282020%29.svg/800px-Magazine_Luiza_logo_%282020%29.svg.png", width=150)
+    # Logo Oficial da Magalu
+    st.image("https://logodownload.org/wp-content/uploads/2014/07/magazine-luiza-logo-1.png", use_column_width=True)
     st.title("Menu Principal")
     
     modulo_selecionado = st.radio(
