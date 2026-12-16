@@ -8,7 +8,6 @@ import gspread
 import io
 import os
 import re
-import unicodedata
 
 # ==========================================
 # 1. CONFIGURAÇÕES VISUAIS DO SITE
@@ -57,28 +56,19 @@ def download_bulletproof(drive_service, file_id):
 def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
     
-    # Baixa Malha 3P
+    # Baixa Malha 3P blindado
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
-    df_3p = pd.read_excel(fh_3p, sheet_name=0)
+    xls_3p = pd.ExcelFile(fh_3p)
     
-    # 🎯 HIGIENIZADOR DE CABEÇALHOS (De-Para Automático)
-    rename_dict = {}
-    for c in df_3p.columns:
-        c_norm = unicodedata.normalize('NFKD', str(c)).encode('ASCII', 'ignore').decode('utf-8').upper().strip()
-        if 'CD' in c_norm and 'ORIG' in c_norm: rename_dict[c] = 'CD_ORIGEM_3P'
-        elif 'ORIGEM' in c_norm and 'CD' not in c_norm: rename_dict[c] = 'BASE_ORIGEM_3P'
-        elif 'PRAZO' in c_norm: rename_dict[c] = 'PRAZO'
-        elif 'CEP' in c_norm and 'INC' in c_norm: rename_dict[c] = 'CEPINC'
-        elif 'CEP' in c_norm and 'FIM' in c_norm: rename_dict[c] = 'CEPFIM'
-        elif 'ESTADO' in c_norm or 'UF' == c_norm: rename_dict[c] = 'ESTADO'
-        elif 'CIDAD' in c_norm: rename_dict[c] = 'CIDADE'
-        elif 'GEOCOM' in c_norm and 'FINAN' in c_norm: rename_dict[c] = 'GEOCOM FINANCEIRO'
-        elif 'GEOCOM' in c_norm and 'SINC' in c_norm: rename_dict[c] = 'GEOCOM SINCLOG'
-        elif 'IBGE' in c_norm: rename_dict[c] = 'IBGE'
-        elif 'RISCO' in c_norm and 'SINC' in c_norm: rename_dict[c] = 'CLASSIFICACAO DE RISCO SINCLOG'
-        elif 'RISCO' in c_norm and 'ATUAL' in c_norm: rename_dict[c] = 'CLASSIFICACAO DE RISCO ATUAL'
-        
-    df_3p.rename(columns=rename_dict, inplace=True)
+    # Caçador de abas (Foge de capas)
+    aba_alvo = xls_3p.sheet_names[0]
+    for aba in xls_3p.sheet_names:
+        if 'TABELA' in aba.upper() or '3P' in aba.upper() or 'ABRANG' in aba.upper():
+            aba_alvo = aba
+            break
+            
+    df_3p = pd.read_excel(xls_3p, sheet_name=aba_alvo)
+    df_3p.columns = [str(c).strip().upper() for c in df_3p.columns]
     
     # Baixa De-Para de Filiais
     planilha = gc.open_by_key(ID_LISTA_FILIAIS)
@@ -86,6 +76,7 @@ def carregar_bases_referencia():
         linhas = planilha.worksheet("DE-PARA").get_all_values()
         df_depara = pd.DataFrame(linhas[1:], columns=linhas[0])
         df_depara = df_depara.loc[:, df_depara.columns != '']
+        df_depara.columns = [str(c).strip().upper() for c in df_depara.columns]
     except:
         df_depara = pd.DataFrame()
         
@@ -104,34 +95,53 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     drive_service, _ = autenticar_robo()
     df_3p, df_depara = carregar_bases_referencia()
     
+    # 🎯 IDENTIFICAÇÃO DINÂMICA DE COLUNAS DA MALHA 3P
+    col_cd = next((c for c in df_3p.columns if 'CD' in c and 'ORIG' in c), 'CD ORIGEM')
+    col_base = next((c for c in df_3p.columns if 'ORIGEM' in c and 'CD' not in c), 'ORIGEM')
+    
     cd_str = str(cd_origem).strip()
     base_str = str(base_origem).strip().upper()
     
-    # 🎯 Busca nas colunas normalizadas (Seguro contra erros de digitação)
-    df_filtrado = df_3p[(df_3p.get('CD_ORIGEM_3P', pd.Series(dtype=str)).astype(str).str.replace('.0','', regex=False).str.strip() == cd_str) & 
-                        (df_3p.get('BASE_ORIGEM_3P', pd.Series(dtype=str)).astype(str).str.strip().str.upper() == base_str)].copy()
+    df_filtrado = df_3p[(df_3p.get(col_cd, pd.Series(dtype=str)).astype(str).str.replace('.0','', regex=False).str.strip() == cd_str) & 
+                        (df_3p.get(col_base, pd.Series(dtype=str)).astype(str).str.strip().str.upper() == base_str)].copy()
     
     if df_filtrado.empty:
-        return False, f"❌ CD '{cd_str}' e Base '{base_str}' não encontrados na Malha 3P."
+        cds_disp = df_3p.get(col_cd, pd.Series(dtype=str)).dropna().unique()
+        return False, f"❌ CD '{cd_str}' e Base '{base_str}' não encontrados. (CDs lidos na Malha: {', '.join([str(x) for x in cds_disp[:5]])}...)"
 
-    df_filtrado['PRAZO'] = pd.to_numeric(df_filtrado.get('PRAZO', 0), errors='coerce').fillna(0)
+    # Mapeamento dinâmico
+    col_prazo = next((c for c in df_filtrado.columns if 'PRAZO' in c), 'PRAZO')
+    col_cepinc = next((c for c in df_filtrado.columns if 'CEP' in c and 'INC' in c), 'CEPINC')
+    col_cepfim = next((c for c in df_filtrado.columns if 'CEP' in c and 'FIM' in c), 'CEPFIM')
+    col_estado = next((c for c in df_filtrado.columns if 'ESTADO' in c or 'UF' == c), 'ESTADO')
+    col_cidade = next((c for c in df_filtrado.columns if 'CIDAD' in c), 'CIDADE')
+    col_geocom_fin = next((c for c in df_filtrado.columns if 'GEOCOM' in c and 'FINAN' in c), 'GEOCOM FINANCEIRO')
+    col_geocom_sin = next((c for c in df_filtrado.columns if 'GEOCOM' in c and 'SINC' in c), 'GEOCOM SINCLOG')
+    col_ibge = next((c for c in df_filtrado.columns if 'IBGE' in c), 'IBGE')
+    col_risco_sin = next((c for c in df_filtrado.columns if 'RISCO' in c and 'SINC' in c), 'CLASSIFICAÇÃO DE RISCO SINCLOG')
+    
+    col_risco_atu = next((c for c in df_filtrado.columns if 'RISCO' in c and 'ATUAL' in c), None)
+    if not col_risco_atu: col_risco_atu = next((c for c in df_filtrado.columns if 'RISCO' in c and 'SINC' not in c), 'CLASSIFICAÇÃO DE RISCO ATUAL')
+
+    df_filtrado['PRAZO_CALC'] = pd.to_numeric(df_filtrado.get(col_prazo, 0), errors='coerce').fillna(0)
     if str(regra_prazo) == '1' or '1' in str(regra_prazo):
-        df_filtrado['PRAZO'] += 1
-    df_filtrado['PRAZO_COLETA_CALC'] = df_filtrado['PRAZO'] * 2
+        df_filtrado['PRAZO_CALC'] += 1
+    df_filtrado['PRAZO_COLETA_CALC'] = df_filtrado['PRAZO_CALC'] * 2
 
     uni_fat, uni_dev = "", ""
     if not df_depara.empty:
-        # Pega a coluna que começa com ESTADO de forma dinâmica também
-        col_uf = next((c for c in df_depara.columns if 'ESTADO' in str(c).upper() or 'UF' in str(c).upper()), None)
-        if col_uf:
-            linha_depara = df_depara[df_depara[col_uf].str.strip().str.upper() == str(uf_origem).strip().upper()]
-            if not linha_depara.empty:
-                uni_fat = linha_depara.iloc[0].get('Unidade de Faturamento', '')
-                uni_dev = linha_depara.iloc[0].get('Unidade de Devolução', '')
+        col_uf = next((c for c in df_depara.columns if 'ESTADO' in c or 'UF' in c), 'ESTADO')
+        col_fat = next((c for c in df_depara.columns if 'FATURA' in c), 'UNIDADE DE FATURAMENTO')
+        col_dev = next((c for c in df_depara.columns if 'DEVOLU' in c), 'UNIDADE DE DEVOLUÇÃO')
+        
+        linha_depara = df_depara[df_depara[col_uf].str.strip().str.upper() == str(uf_origem).strip().upper()]
+        if not linha_depara.empty:
+            uni_fat = linha_depara.iloc[0].get(col_fat, '')
+            uni_dev = linha_depara.iloc[0].get(col_dev, '')
 
     nome_seguro = re.sub(r'[\\/*?:"<>|]', "-", f"{cliente.strip()} - {base_str}")
 
-    # --- PLANILHA COMERCIAL BLINDADA ---
+    # --- PLANILHA COMERCIAL ---
     fh_com = download_bulletproof(drive_service, ID_TEMPLATE_COM)
     wb_com = openpyxl.load_workbook(fh_com)
     
@@ -142,17 +152,17 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
         ws_abr.cell(row=idx, column=1, value=cidade_origem)
         ws_abr.cell(row=idx, column=2, value=cliente)
-        ws_abr.cell(row=idx, column=3, value=row.get('BASE_ORIGEM_3P', ''))
-        ws_abr.cell(row=idx, column=4, value=row.get('CEPINC', ''))
-        ws_abr.cell(row=idx, column=5, value=row.get('CEPFIM', ''))
-        ws_abr.cell(row=idx, column=6, value=row.get('ESTADO', ''))
-        ws_abr.cell(row=idx, column=7, value=row.get('CIDADE', ''))
-        ws_abr.cell(row=idx, column=8, value=row.get('PRAZO', 0))
-        ws_abr.cell(row=idx, column=9, value=row.get('GEOCOM FINANCEIRO', ''))
-        ws_abr.cell(row=idx, column=10, value=row.get('GEOCOM SINCLOG', ''))
-        ws_abr.cell(row=idx, column=11, value=row.get('IBGE', ''))
-        ws_abr.cell(row=idx, column=12, value=row.get('CLASSIFICACAO DE RISCO SINCLOG', ''))
-        ws_abr.cell(row=idx, column=13, value=row.get('CLASSIFICACAO DE RISCO ATUAL', ''))
+        ws_abr.cell(row=idx, column=3, value=row.get(col_base, ''))
+        ws_abr.cell(row=idx, column=4, value=row.get(col_cepinc, ''))
+        ws_abr.cell(row=idx, column=5, value=row.get(col_cepfim, ''))
+        ws_abr.cell(row=idx, column=6, value=row.get(col_estado, ''))
+        ws_abr.cell(row=idx, column=7, value=row.get(col_cidade, ''))
+        ws_abr.cell(row=idx, column=8, value=row.get('PRAZO_CALC', 0))
+        ws_abr.cell(row=idx, column=9, value=row.get(col_geocom_fin, ''))
+        ws_abr.cell(row=idx, column=10, value=row.get(col_geocom_sin, ''))
+        ws_abr.cell(row=idx, column=11, value=row.get(col_ibge, ''))
+        ws_abr.cell(row=idx, column=12, value=row.get(col_risco_sin, ''))
+        ws_abr.cell(row=idx, column=13, value=row.get(col_risco_atu, ''))
     
     nome_arq_com = f"Fila de Proposta - {nome_seguro}.xlsx"
     wb_com.save(nome_arq_com)
@@ -160,22 +170,22 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     drive_service.files().create(body={'name': nome_arq_com, 'parents': [ID_PASTA_COMERCIAL]}, media_body=media_com).execute()
     os.remove(nome_arq_com)
 
-    # --- PLANILHA SINCLOG BLINDADA ---
+    # --- PLANILHA SINCLOG ---
     fh_sin = download_bulletproof(drive_service, ID_TEMPLATE_SINCLOG)
     wb_sin = openpyxl.load_workbook(fh_sin)
     ws_sin = wb_sin.active
     
     for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
-        ws_sin.cell(row=idx, column=1, value=formatar_cep(row.get('CEPINC')))
-        ws_sin.cell(row=idx, column=2, value=formatar_cep(row.get('CEPFIM')))
-        ws_sin.cell(row=idx, column=3, value=row.get('CIDADE', ''))
-        ws_sin.cell(row=idx, column=4, value=row.get('GEOCOM SINCLOG', ''))
-        ws_sin.cell(row=idx, column=5, value=row.get('PRAZO', 0))
+        ws_sin.cell(row=idx, column=1, value=formatar_cep(row.get(col_cepinc)))
+        ws_sin.cell(row=idx, column=2, value=formatar_cep(row.get(col_cepfim)))
+        ws_sin.cell(row=idx, column=3, value=row.get(col_cidade, ''))
+        ws_sin.cell(row=idx, column=4, value=row.get(col_geocom_sin, ''))
+        ws_sin.cell(row=idx, column=5, value=row.get('PRAZO_CALC', 0))
         ws_sin.cell(row=idx, column=6, value=row.get('PRAZO_COLETA_CALC', 0))
         ws_sin.cell(row=idx, column=7, value=80)
         ws_sin.cell(row=idx, column=8, value=0)
-        ws_sin.cell(row=idx, column=9, value=row.get('CLASSIFICACAO DE RISCO SINCLOG', ''))
-        ws_sin.cell(row=idx, column=10, value=row.get('CLASSIFICACAO DE RISCO SINCLOG', ''))
+        ws_sin.cell(row=idx, column=9, value=row.get(col_risco_sin, ''))
+        ws_sin.cell(row=idx, column=10, value=row.get(col_risco_sin, ''))
         ws_sin.cell(row=idx, column=11, value=uni_fat)
         ws_sin.cell(row=idx, column=15, value=uni_dev)
         ws_sin.cell(row=idx, column=16, value=servico_sinclog)
@@ -186,7 +196,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     drive_service.files().create(body={'name': nome_arq_sin, 'parents': [ID_PASTA_SINCLOG]}, media_body=media_sin).execute()
     os.remove(nome_arq_sin)
 
-    return True, f"✅ Cliente **{cliente}** processado com sucesso!"
+    return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas com sucesso!"
 
 # ==========================================
 # 4. A INTERFACE DO SITE
@@ -224,7 +234,7 @@ with tab_individual:
                     else:
                         st.error(msg)
                 except Exception as e:
-                    st.error(f"❌ Erro Crítico: {e}")
+                    st.error(f"❌ Erro Crítico: Verifique se o robô tem permissão nas pastas. (Detalhe: {e})")
 
 with tab_lote:
     st.subheader("Processamento em Massa via Excel")
@@ -250,6 +260,7 @@ with tab_lote:
                 base_val = str(row.get('Origem 3P', ''))
                 regra_val = str(row.get('Regra', '0'))
                 serv_val = str(row.get('Servico Sinclog', 'ENT_CONV'))
+                if serv_val.lower() == 'nan': serv_val = ""
                 
                 try:
                     suc, msg = gerar_proposta(
