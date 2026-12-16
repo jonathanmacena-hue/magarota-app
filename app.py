@@ -14,15 +14,20 @@ import re
 # ==========================================
 st.set_page_config(page_title="Magarota | Fila de Propostas", page_icon="📦", layout="wide")
 st.title("📦 Gerador de Propostas - Inteligência Logística")
-st.markdown("Crie novas tabelas de abrangência (Comercial e Sinclog) do zero e envie direto para o Drive.")
+st.markdown("Crie novas tabelas de abrangência (Comercial e Sinclog) e salve diretamente em um Drive Compartilhado.")
 
-# IDs do Drive
+# ==========================================
+# 🎯 IDs DO DRIVE (A MÁGICA DA SEPARAÇÃO)
+# ==========================================
+# 1. Pastas de LEITURA (Ficam no seu "Meu Drive" antigo - Não mude)
 ID_MALHA_3P = '1UsSEmgORkGXEl_SXLTMeseYh4koIH3Jy'
 ID_LISTA_FILIAIS = '1pnFQPsfy1sJVFm04SmNmBtdXM-62Fcfgy8auj2q_Bg8'
 ID_TEMPLATE_COM = '19mtJ7SD0urLs8Bw-UOCvloTDpBCfBUig'
 ID_TEMPLATE_SINCLOG = '1HMobofD5nGk5NYB_bHH560PSbDPNRPAn'
-ID_PASTA_COMERCIAL = '1JKbpj5BvVtsPqGd3WSGhTMJJB1lCAXhw'  
-ID_PASTA_SINCLOG = '1BCBlKTQEbwjWjVKu931dCu0BTGAAnh50'    
+
+# 2. Pastas de SAÍDA (No Drive Compartilhado)
+ID_PASTA_COMERCIAL_SAIDA = '1zkWgwXiGi2TMk4WzAl_lm84kwkmskuZ4' 
+ID_PASTA_SINCLOG_SAIDA = '1SYoBmqKIm7KlqBC6E1lnoGOe2qo0Y4du'    
 
 # ==========================================
 # 2. AUTENTICAÇÃO E FUNÇÕES BLINDADAS
@@ -38,7 +43,7 @@ def autenticar_robo():
 
 def download_bulletproof(drive_service, file_id):
     try:
-        req = drive_service.files().get_media(fileId=file_id)
+        req = drive_service.files().get_media(fileId=file_id, supportsAllDrives=True)
         fh = io.BytesIO()
         downloader = MediaIoBaseDownload(fh, req)
         while not downloader.next_chunk(): pass
@@ -56,11 +61,9 @@ def download_bulletproof(drive_service, file_id):
 def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
     
-    # Baixa Malha 3P blindado
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
     xls_3p = pd.ExcelFile(fh_3p)
     
-    # Caçador de abas (Foge de capas)
     aba_alvo = xls_3p.sheet_names[0]
     for aba in xls_3p.sheet_names:
         if 'TABELA' in aba.upper() or '3P' in aba.upper() or 'ABRANG' in aba.upper():
@@ -70,7 +73,6 @@ def carregar_bases_referencia():
     df_3p = pd.read_excel(xls_3p, sheet_name=aba_alvo)
     df_3p.columns = [str(c).strip().upper() for c in df_3p.columns]
     
-    # Baixa De-Para de Filiais
     planilha = gc.open_by_key(ID_LISTA_FILIAIS)
     try:
         linhas = planilha.worksheet("DE-PARA").get_all_values()
@@ -95,26 +97,21 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     drive_service, _ = autenticar_robo()
     df_3p, df_depara = carregar_bases_referencia()
     
-    # 🎯 IDENTIFICAÇÃO DINÂMICA E BLINDADA DE COLUNAS DA MALHA 3P
     col_cd = next((c for c in df_3p.columns if 'CD' in c and 'ORIG' in c), 'CD ORIGEM')
     col_base = next((c for c in df_3p.columns if 'ORIGEM' in c and 'CD' not in c), 'ORIGEM')
     
-    # 🎯 LIMPEZA ABSOLUTA DE NÚMEROS NO CD (Ex: transforma "300.0" ou "CD 300" em "300")
     df_3p['CD_CLEAN'] = df_3p[col_cd].astype(str).apply(lambda x: ''.join(filter(str.isdigit, x)))
     df_3p['BASE_CLEAN'] = df_3p[col_base].astype(str).str.strip().str.upper()
 
-    # Limpa a entrada do usuário também
     cd_str = ''.join(filter(str.isdigit, str(cd_origem)))
     base_str = str(base_origem).strip().upper()
     
-    # Busca perfeita
     df_filtrado = df_3p[(df_3p['CD_CLEAN'] == cd_str) & (df_3p['BASE_CLEAN'] == base_str)].copy()
     
     if df_filtrado.empty:
         cds_disp = df_3p['CD_CLEAN'].dropna().unique()
-        return False, f"❌ CD '{cd_str}' e Base '{base_str}' não encontrados. (CDs mapeados na Malha: {', '.join([str(x) for x in cds_disp[:5]])}...)"
+        return False, f"❌ CD '{cd_str}' e Base '{base_str}' não encontrados na Malha 3P."
 
-    # Mapeamento dinâmico
     col_prazo = next((c for c in df_filtrado.columns if 'PRAZO' in c), 'PRAZO')
     col_cepinc = next((c for c in df_filtrado.columns if 'CEP' in c and 'INC' in c), 'CEPINC')
     col_cepfim = next((c for c in df_filtrado.columns if 'CEP' in c and 'FIM' in c), 'CEPFIM')
@@ -146,7 +143,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
     nome_seguro = re.sub(r'[\\/*?:"<>|]', "-", f"{cliente.strip()} - {base_str}")
 
-    # --- PLANILHA COMERCIAL ---
+    # --- PLANILHA COMERCIAL (SALVA NO DRIVE COMPARTILHADO) ---
     fh_com = download_bulletproof(drive_service, ID_TEMPLATE_COM)
     wb_com = openpyxl.load_workbook(fh_com)
     
@@ -172,10 +169,15 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     nome_arq_com = f"Fila de Proposta - {nome_seguro}.xlsx"
     wb_com.save(nome_arq_com)
     media_com = MediaFileUpload(nome_arq_com, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    drive_service.files().create(body={'name': nome_arq_com, 'parents': [ID_PASTA_COMERCIAL]}, media_body=media_com).execute()
+    
+    drive_service.files().create(
+        body={'name': nome_arq_com, 'parents': [ID_PASTA_COMERCIAL_SAIDA]}, 
+        media_body=media_com,
+        supportsAllDrives=True
+    ).execute()
     os.remove(nome_arq_com)
 
-    # --- PLANILHA SINCLOG ---
+    # --- PLANILHA SINCLOG (SALVA NO DRIVE COMPARTILHADO) ---
     fh_sin = download_bulletproof(drive_service, ID_TEMPLATE_SINCLOG)
     wb_sin = openpyxl.load_workbook(fh_sin)
     ws_sin = wb_sin.active
@@ -198,10 +200,15 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     nome_arq_sin = f"Fila de Proposta - {nome_seguro} (Sinclog).xlsx"
     wb_sin.save(nome_arq_sin)
     media_sin = MediaFileUpload(nome_arq_sin, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    drive_service.files().create(body={'name': nome_arq_sin, 'parents': [ID_PASTA_SINCLOG]}, media_body=media_sin).execute()
+    
+    drive_service.files().create(
+        body={'name': nome_arq_sin, 'parents': [ID_PASTA_SINCLOG_SAIDA]}, 
+        media_body=media_sin,
+        supportsAllDrives=True
+    ).execute()
     os.remove(nome_arq_sin)
 
-    return True, f"✅ Cliente **{cliente}** processado com sucesso!"
+    return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas com sucesso!"
 
 # ==========================================
 # 4. A INTERFACE DO SITE
@@ -227,7 +234,7 @@ with tab_individual:
         servico_ui = st.selectbox("Serviço Sinclog:", ["ENT_CONV", "SAME_DAY"])
         
     st.markdown("---")
-    if st.button("🚀 Gerar Tabelas (Salvar no Drive)", type="primary"):
+    if st.button("🚀 Gerar Tabelas (Salvar no Drive Compartilhado)", type="primary"):
         if not cliente_ui or not base_origem_ui:
             st.error("⚠️ Preencha os campos obrigatórios: Cliente e Base Origem!")
         else:
@@ -265,6 +272,7 @@ with tab_lote:
                 base_val = str(row.get('Origem 3P', ''))
                 regra_val = str(row.get('Regra', '0'))
                 serv_val = str(row.get('Servico Sinclog', 'ENT_CONV'))
+                if serv_val.lower() == 'nan': serv_val = ""
                 
                 try:
                     suc, msg = gerar_proposta(
@@ -280,4 +288,4 @@ with tab_lote:
                     st.error(f"Erro ao processar {cli}: {e}")
             
             msg_status.empty() 
-            st.success(f"🎉 Lote finalizado! {sucessos} clientes gerados com sucesso no Drive.")
+            st.success(f"🎉 Lote finalizado! {sucessos} clientes gerados com sucesso no Drive Compartilhado.")
