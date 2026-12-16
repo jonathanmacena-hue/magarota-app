@@ -8,6 +8,7 @@ import gspread
 import io
 import os
 import re
+import unicodedata
 
 # ==========================================
 # 1. CONFIGURAÇÕES VISUAIS DO SITE
@@ -37,7 +38,6 @@ def autenticar_robo():
     return drive_service, gc
 
 def download_bulletproof(drive_service, file_id):
-    """Tenta baixar como Binário (Excel). Se falhar, tenta exportar como Google Sheets nativo."""
     try:
         req = drive_service.files().get_media(fileId=file_id)
         fh = io.BytesIO()
@@ -46,7 +46,6 @@ def download_bulletproof(drive_service, file_id):
         fh.seek(0)
         return fh
     except Exception:
-        # Fallback: Exportar arquivo do Google Sheets para Excel (.xlsx)
         req = drive_service.files().export_media(fileId=file_id, mimeType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         fh = io.BytesIO()
         downloader = MediaIoBaseDownload(fh, req)
@@ -58,9 +57,28 @@ def download_bulletproof(drive_service, file_id):
 def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
     
-    # Baixa Malha 3P blindado
+    # Baixa Malha 3P
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
     df_3p = pd.read_excel(fh_3p, sheet_name=0)
+    
+    # 🎯 HIGIENIZADOR DE CABEÇALHOS (De-Para Automático)
+    rename_dict = {}
+    for c in df_3p.columns:
+        c_norm = unicodedata.normalize('NFKD', str(c)).encode('ASCII', 'ignore').decode('utf-8').upper().strip()
+        if 'CD' in c_norm and 'ORIG' in c_norm: rename_dict[c] = 'CD_ORIGEM_3P'
+        elif 'ORIGEM' in c_norm and 'CD' not in c_norm: rename_dict[c] = 'BASE_ORIGEM_3P'
+        elif 'PRAZO' in c_norm: rename_dict[c] = 'PRAZO'
+        elif 'CEP' in c_norm and 'INC' in c_norm: rename_dict[c] = 'CEPINC'
+        elif 'CEP' in c_norm and 'FIM' in c_norm: rename_dict[c] = 'CEPFIM'
+        elif 'ESTADO' in c_norm or 'UF' == c_norm: rename_dict[c] = 'ESTADO'
+        elif 'CIDAD' in c_norm: rename_dict[c] = 'CIDADE'
+        elif 'GEOCOM' in c_norm and 'FINAN' in c_norm: rename_dict[c] = 'GEOCOM FINANCEIRO'
+        elif 'GEOCOM' in c_norm and 'SINC' in c_norm: rename_dict[c] = 'GEOCOM SINCLOG'
+        elif 'IBGE' in c_norm: rename_dict[c] = 'IBGE'
+        elif 'RISCO' in c_norm and 'SINC' in c_norm: rename_dict[c] = 'CLASSIFICACAO DE RISCO SINCLOG'
+        elif 'RISCO' in c_norm and 'ATUAL' in c_norm: rename_dict[c] = 'CLASSIFICACAO DE RISCO ATUAL'
+        
+    df_3p.rename(columns=rename_dict, inplace=True)
     
     # Baixa De-Para de Filiais
     planilha = gc.open_by_key(ID_LISTA_FILIAIS)
@@ -88,23 +106,28 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     
     cd_str = str(cd_origem).strip()
     base_str = str(base_origem).strip().upper()
-    df_filtrado = df_3p[(df_3p['CD Origem'].astype(str).str.replace('.0','', regex=False).str.strip() == cd_str) & 
-                        (df_3p['ORIGEM'].astype(str).str.strip().str.upper() == base_str)].copy()
+    
+    # 🎯 Busca nas colunas normalizadas (Seguro contra erros de digitação)
+    df_filtrado = df_3p[(df_3p.get('CD_ORIGEM_3P', pd.Series(dtype=str)).astype(str).str.replace('.0','', regex=False).str.strip() == cd_str) & 
+                        (df_3p.get('BASE_ORIGEM_3P', pd.Series(dtype=str)).astype(str).str.strip().str.upper() == base_str)].copy()
     
     if df_filtrado.empty:
         return False, f"❌ CD '{cd_str}' e Base '{base_str}' não encontrados na Malha 3P."
 
-    df_filtrado['PRAZO'] = pd.to_numeric(df_filtrado['PRAZO'], errors='coerce').fillna(0)
+    df_filtrado['PRAZO'] = pd.to_numeric(df_filtrado.get('PRAZO', 0), errors='coerce').fillna(0)
     if str(regra_prazo) == '1' or '1' in str(regra_prazo):
         df_filtrado['PRAZO'] += 1
     df_filtrado['PRAZO_COLETA_CALC'] = df_filtrado['PRAZO'] * 2
 
     uni_fat, uni_dev = "", ""
     if not df_depara.empty:
-        linha_depara = df_depara[df_depara['ESTADO'].str.strip().str.upper() == str(uf_origem).strip().upper()]
-        if not linha_depara.empty:
-            uni_fat = linha_depara.iloc[0].get('Unidade de Faturamento', '')
-            uni_dev = linha_depara.iloc[0].get('Unidade de Devolução', '')
+        # Pega a coluna que começa com ESTADO de forma dinâmica também
+        col_uf = next((c for c in df_depara.columns if 'ESTADO' in str(c).upper() or 'UF' in str(c).upper()), None)
+        if col_uf:
+            linha_depara = df_depara[df_depara[col_uf].str.strip().str.upper() == str(uf_origem).strip().upper()]
+            if not linha_depara.empty:
+                uni_fat = linha_depara.iloc[0].get('Unidade de Faturamento', '')
+                uni_dev = linha_depara.iloc[0].get('Unidade de Devolução', '')
 
     nome_seguro = re.sub(r'[\\/*?:"<>|]', "-", f"{cliente.strip()} - {base_str}")
 
@@ -119,7 +142,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
         ws_abr.cell(row=idx, column=1, value=cidade_origem)
         ws_abr.cell(row=idx, column=2, value=cliente)
-        ws_abr.cell(row=idx, column=3, value=row.get('BASE', ''))
+        ws_abr.cell(row=idx, column=3, value=row.get('BASE_ORIGEM_3P', ''))
         ws_abr.cell(row=idx, column=4, value=row.get('CEPINC', ''))
         ws_abr.cell(row=idx, column=5, value=row.get('CEPFIM', ''))
         ws_abr.cell(row=idx, column=6, value=row.get('ESTADO', ''))
@@ -128,8 +151,8 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
         ws_abr.cell(row=idx, column=9, value=row.get('GEOCOM FINANCEIRO', ''))
         ws_abr.cell(row=idx, column=10, value=row.get('GEOCOM SINCLOG', ''))
         ws_abr.cell(row=idx, column=11, value=row.get('IBGE', ''))
-        ws_abr.cell(row=idx, column=12, value=row.get('CLASSIFICAÇÃO DE RISCO SINCLOG', ''))
-        ws_abr.cell(row=idx, column=13, value=row.get('CLASSIFICAÇÃO DE RISCO ATUAL', ''))
+        ws_abr.cell(row=idx, column=12, value=row.get('CLASSIFICACAO DE RISCO SINCLOG', ''))
+        ws_abr.cell(row=idx, column=13, value=row.get('CLASSIFICACAO DE RISCO ATUAL', ''))
     
     nome_arq_com = f"Fila de Proposta - {nome_seguro}.xlsx"
     wb_com.save(nome_arq_com)
@@ -151,8 +174,8 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
         ws_sin.cell(row=idx, column=6, value=row.get('PRAZO_COLETA_CALC', 0))
         ws_sin.cell(row=idx, column=7, value=80)
         ws_sin.cell(row=idx, column=8, value=0)
-        ws_sin.cell(row=idx, column=9, value=row.get('CLASSIFICAÇÃO DE RISCO SINCLOG', ''))
-        ws_sin.cell(row=idx, column=10, value=row.get('CLASSIFICAÇÃO DE RISCO SINCLOG', ''))
+        ws_sin.cell(row=idx, column=9, value=row.get('CLASSIFICACAO DE RISCO SINCLOG', ''))
+        ws_sin.cell(row=idx, column=10, value=row.get('CLASSIFICACAO DE RISCO SINCLOG', ''))
         ws_sin.cell(row=idx, column=11, value=uni_fat)
         ws_sin.cell(row=idx, column=15, value=uni_dev)
         ws_sin.cell(row=idx, column=16, value=servico_sinclog)
@@ -201,7 +224,7 @@ with tab_individual:
                     else:
                         st.error(msg)
                 except Exception as e:
-                    st.error(f"❌ Erro Crítico: Verifique se o robô tem permissão nas pastas. (Detalhe: {e})")
+                    st.error(f"❌ Erro Crítico: {e}")
 
 with tab_lote:
     st.subheader("Processamento em Massa via Excel")
@@ -229,12 +252,15 @@ with tab_lote:
                 serv_val = str(row.get('Servico Sinclog', 'ENT_CONV'))
                 
                 try:
-                    suc, _ = gerar_proposta(
+                    suc, msg = gerar_proposta(
                         cli, cd_val, base_val,
                         str(row.get('UF Origem', '')), str(row.get('Cidade Origem', '')), 
                         str(row.get('Hora Coleta', '')), regra_val, serv_val
                     )
-                    if suc: sucessos += 1
+                    if suc: 
+                        sucessos += 1
+                    else:
+                        st.warning(f"Aviso em {cli}: {msg}")
                 except Exception as e:
                     st.error(f"Erro ao processar {cli}: {e}")
             
