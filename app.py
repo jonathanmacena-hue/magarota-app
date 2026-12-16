@@ -95,19 +95,24 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     drive_service, _ = autenticar_robo()
     df_3p, df_depara = carregar_bases_referencia()
     
-    # 🎯 IDENTIFICAÇÃO DINÂMICA DE COLUNAS DA MALHA 3P
+    # 🎯 IDENTIFICAÇÃO DINÂMICA E BLINDADA DE COLUNAS DA MALHA 3P
     col_cd = next((c for c in df_3p.columns if 'CD' in c and 'ORIG' in c), 'CD ORIGEM')
     col_base = next((c for c in df_3p.columns if 'ORIGEM' in c and 'CD' not in c), 'ORIGEM')
     
-    cd_str = str(cd_origem).strip()
+    # 🎯 LIMPEZA ABSOLUTA DE NÚMEROS NO CD (Ex: transforma "300.0" ou "CD 300" em "300")
+    df_3p['CD_CLEAN'] = df_3p[col_cd].astype(str).apply(lambda x: ''.join(filter(str.isdigit, x)))
+    df_3p['BASE_CLEAN'] = df_3p[col_base].astype(str).str.strip().str.upper()
+
+    # Limpa a entrada do usuário também
+    cd_str = ''.join(filter(str.isdigit, str(cd_origem)))
     base_str = str(base_origem).strip().upper()
     
-    df_filtrado = df_3p[(df_3p.get(col_cd, pd.Series(dtype=str)).astype(str).str.replace('.0','', regex=False).str.strip() == cd_str) & 
-                        (df_3p.get(col_base, pd.Series(dtype=str)).astype(str).str.strip().str.upper() == base_str)].copy()
+    # Busca perfeita
+    df_filtrado = df_3p[(df_3p['CD_CLEAN'] == cd_str) & (df_3p['BASE_CLEAN'] == base_str)].copy()
     
     if df_filtrado.empty:
-        cds_disp = df_3p.get(col_cd, pd.Series(dtype=str)).dropna().unique()
-        return False, f"❌ CD '{cd_str}' e Base '{base_str}' não encontrados. (CDs lidos na Malha: {', '.join([str(x) for x in cds_disp[:5]])}...)"
+        cds_disp = df_3p['CD_CLEAN'].dropna().unique()
+        return False, f"❌ CD '{cd_str}' e Base '{base_str}' não encontrados. (CDs mapeados na Malha: {', '.join([str(x) for x in cds_disp[:5]])}...)"
 
     # Mapeamento dinâmico
     col_prazo = next((c for c in df_filtrado.columns if 'PRAZO' in c), 'PRAZO')
@@ -152,7 +157,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
         ws_abr.cell(row=idx, column=1, value=cidade_origem)
         ws_abr.cell(row=idx, column=2, value=cliente)
-        ws_abr.cell(row=idx, column=3, value=row.get(col_base, ''))
+        ws_abr.cell(row=idx, column=3, value=row.get('BASE_CLEAN', ''))
         ws_abr.cell(row=idx, column=4, value=row.get(col_cepinc, ''))
         ws_abr.cell(row=idx, column=5, value=row.get(col_cepfim, ''))
         ws_abr.cell(row=idx, column=6, value=row.get(col_estado, ''))
@@ -196,7 +201,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     drive_service.files().create(body={'name': nome_arq_sin, 'parents': [ID_PASTA_SINCLOG]}, media_body=media_sin).execute()
     os.remove(nome_arq_sin)
 
-    return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas com sucesso!"
+    return True, f"✅ Cliente **{cliente}** processado com sucesso!"
 
 # ==========================================
 # 4. A INTERFACE DO SITE
@@ -210,7 +215,7 @@ with tab_individual:
     with col1:
         cliente_ui = st.text_input("Cliente:", placeholder="Ex: AMARO")
         uf_origem_ui = st.selectbox("UF Origem:", ["SP", "RJ", "MG", "ES", "SC", "PR", "RS", "BA", "CE", "DF", "GO", "PE"])
-        cd_origem_ui = st.selectbox("CD Origem:", ["300", "490", "590", "1100", "1500", "2500", "2900", "5350"])
+        cd_origem_ui = st.selectbox("CD Origem (Apenas Números):", ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"])
         
     with col2:
         cidade_origem_ui = st.text_input("Cidade de Origem:", placeholder="Ex: SÃO PAULO")
@@ -260,7 +265,6 @@ with tab_lote:
                 base_val = str(row.get('Origem 3P', ''))
                 regra_val = str(row.get('Regra', '0'))
                 serv_val = str(row.get('Servico Sinclog', 'ENT_CONV'))
-                if serv_val.lower() == 'nan': serv_val = ""
                 
                 try:
                     suc, msg = gerar_proposta(
