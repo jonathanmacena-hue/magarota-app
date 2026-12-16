@@ -1,50 +1,231 @@
 import streamlit as st
 import pandas as pd
+import openpyxl
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
+from googleapiclient.http import MediaIoBaseDownload, MediaFileUpload
 import gspread
+import io
+import os
+import re
 
-# --- CONFIGURAÇÃO DA PÁGINA ---
-st.set_page_config(page_title="Magarota | Logística", page_icon="🚚", layout="wide")
+# ==========================================
+# 1. CONFIGURAÇÕES VISUAIS DO SITE
+# ==========================================
+st.set_page_config(page_title="Magarota | Fila de Propostas", page_icon="📦", layout="wide")
+st.title("📦 Gerador de Propostas - Inteligência Logística")
+st.markdown("Crie novas tabelas de abrangência (Comercial e Sinclog) do zero e envie direto para o Drive.")
 
-# --- AUTENTICAÇÃO COM A CHAVE JSON ---
+# IDs do Drive
+ID_MALHA_3P = '1UsSEmgORkGXEl_SXLTMeseYh4koIH3Jy'
+ID_LISTA_FILIAIS = '1pnFQPsfy1sJVFm04SmNmBtdXM-62Fcfgy8auj2q_Bg8'
+ID_TEMPLATE_COM = '19mtJ7SD0urLs8Bw-UOCvloTDpBCfBUig'
+ID_TEMPLATE_SINCLOG = '1HMobofD5nGk5NYB_bHH560PSbDPNRPAn'
+ID_PASTA_COMERCIAL = '1JKbpj5BvVtsPqGd3WSGhTMJJB1lCAXhw'  
+ID_PASTA_SINCLOG = '1BCBlKTQEbwjWjVKu931dCu0BTGAAnh50'    
+
+# ==========================================
+# 2. AUTENTICAÇÃO E CACHE DE DADOS
+# ==========================================
 @st.cache_resource
 def autenticar_robo():
-    # O Streamlit vai ler o seu JSON que guardaremos no cofre seguro dele
     chave_dict = dict(st.secrets["gcp_service_account"])
-    
-    # Escopos de permissão (Drive e Sheets)
-    scopes = [
-        "https://www.googleapis.com/auth/drive",
-        "https://www.googleapis.com/auth/spreadsheets"
-    ]
-    
+    scopes = ["https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/spreadsheets"]
     creds = service_account.Credentials.from_service_account_info(chave_dict, scopes=scopes)
     drive_service = build('drive', 'v3', credentials=creds)
     gc = gspread.authorize(creds)
-    
     return drive_service, gc
 
-st.title("🚚 Painel Magarota - Inteligência Logística")
-st.write("Verificando a conexão do Robô com o Google Drive da Magalu...")
-
-try:
+@st.cache_data(ttl=3600) 
+def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
-    st.success("✅ Robô Autenticado com Sucesso! A conexão com a nuvem está ativa.")
     
-    # Teste rápido: Pedir pro robô listar as 5 primeiras pastas que ele está vendo
-    resultados = drive_service.files().list(
-        q="mimeType='application/vnd.google-apps.folder' and trashed=false",
-        pageSize=5, fields="files(id, name)"
-    ).execute()
+    req_3p = drive_service.files().get_media(fileId=ID_MALHA_3P)
+    fh_3p = io.BytesIO()
+    down_3p = MediaIoBaseDownload(fh_3p, req_3p)
+    while not down_3p.next_chunk(): pass
+    fh_3p.seek(0)
+    df_3p = pd.read_excel(fh_3p, sheet_name=0)
     
-    pastas = resultados.get('files', [])
-    if pastas:
-        st.write("📁 **Pastas que o robô conseguiu enxergar no seu Drive:**")
-        for p in pastas:
-            st.write(f"- {p['name']}")
-    else:
-        st.warning("O robô logou, mas não enxergou nenhuma pasta. (Certeza que compartilhou com o e-mail dele?)")
+    planilha = gc.open_by_key(ID_LISTA_FILIAIS)
+    try:
+        linhas = planilha.worksheet("DE-PARA").get_all_values()
+        df_depara = pd.DataFrame(linhas[1:], columns=linhas[0])
+        df_depara = df_depara.loc[:, df_depara.columns != '']
+    except:
+        df_depara = pd.DataFrame()
         
-except Exception as e:
-    st.error(f"❌ Erro na conexão: {e}")
+    return df_3p, df_depara
+
+# ==========================================
+# 3. MOTOR DE GERAÇÃO
+# ==========================================
+def formatar_cep(cep_bruto):
+    if pd.isna(cep_bruto): return ""
+    cep_str = str(cep_bruto).replace('.0', '').strip()
+    cep_str = ''.join(filter(str.isdigit, cep_str)).zfill(8)
+    return f"{cep_str[:5]}-{cep_str[5:]}"
+
+def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, hora_coleta, regra_prazo, servico_sinclog):
+    drive_service, _ = autenticar_robo()
+    df_3p, df_depara = carregar_bases_referencia()
+    
+    cd_str = str(cd_origem).strip()
+    base_str = str(base_origem).strip().upper()
+    df_filtrado = df_3p[(df_3p['CD Origem'].astype(str).str.replace('.0','', regex=False).str.strip() == cd_str) & 
+                        (df_3p['ORIGEM'].astype(str).str.strip().str.upper() == base_str)].copy()
+    
+    if df_filtrado.empty:
+        return False, f"❌ CD '{cd_str}' e Base '{base_str}' não encontrados na Malha 3P."
+
+    df_filtrado['PRAZO'] = pd.to_numeric(df_filtrado['PRAZO'], errors='coerce').fillna(0)
+    if str(regra_prazo) == '1' or '1' in str(regra_prazo):
+        df_filtrado['PRAZO'] += 1
+    df_filtrado['PRAZO_COLETA_CALC'] = df_filtrado['PRAZO'] * 2
+
+    uni_fat, uni_dev = "", ""
+    if not df_depara.empty:
+        linha_depara = df_depara[df_depara['ESTADO'].str.strip().str.upper() == str(uf_origem).strip().upper()]
+        if not linha_depara.empty:
+            uni_fat = linha_depara.iloc[0].get('Unidade de Faturamento', '')
+            uni_dev = linha_depara.iloc[0].get('Unidade de Devolução', '')
+
+    nome_seguro = re.sub(r'[\\/*?:"<>|]', "-", f"{cliente.strip()} - {base_str}")
+
+    # --- PLANILHA COMERCIAL ---
+    req_com = drive_service.files().get_media(fileId=ID_TEMPLATE_COM)
+    fh_com = io.BytesIO()
+    down_com = MediaIoBaseDownload(fh_com, req_com)
+    while not down_com.next_chunk(): pass
+    fh_com.seek(0)
+    wb_com = openpyxl.load_workbook(fh_com)
+    
+    ws_req = wb_com['REQUISITOS_COLETA']
+    ws_req['A2'], ws_req['B2'], ws_req['C2'], ws_req['D2'], ws_req['E2'] = "NOVA", cliente, cidade_origem, hora_coleta, base_origem
+    
+    ws_abr = wb_com['Abrangencia']
+    for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
+        ws_abr.cell(row=idx, column=1, value=cidade_origem)
+        ws_abr.cell(row=idx, column=2, value=cliente)
+        ws_abr.cell(row=idx, column=3, value=row.get('BASE', ''))
+        ws_abr.cell(row=idx, column=4, value=row.get('CEPINC', ''))
+        ws_abr.cell(row=idx, column=5, value=row.get('CEPFIM', ''))
+        ws_abr.cell(row=idx, column=6, value=row.get('ESTADO', ''))
+        ws_abr.cell(row=idx, column=7, value=row.get('CIDADE', ''))
+        ws_abr.cell(row=idx, column=8, value=row.get('PRAZO', 0))
+        ws_abr.cell(row=idx, column=9, value=row.get('GEOCOM FINANCEIRO', ''))
+        ws_abr.cell(row=idx, column=10, value=row.get('GEOCOM SINCLOG', ''))
+        ws_abr.cell(row=idx, column=11, value=row.get('IBGE', ''))
+        ws_abr.cell(row=idx, column=12, value=row.get('CLASSIFICAÇÃO DE RISCO SINCLOG', ''))
+        ws_abr.cell(row=idx, column=13, value=row.get('CLASSIFICAÇÃO DE RISCO ATUAL', ''))
+    
+    nome_arq_com = f"Fila de Proposta - {nome_seguro}.xlsx"
+    wb_com.save(nome_arq_com)
+    media_com = MediaFileUpload(nome_arq_com, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    drive_service.files().create(body={'name': nome_arq_com, 'parents': [ID_PASTA_COMERCIAL]}, media_body=media_com).execute()
+    os.remove(nome_arq_com)
+
+    # --- PLANILHA SINCLOG ---
+    req_sin = drive_service.files().get_media(fileId=ID_TEMPLATE_SINCLOG)
+    fh_sin = io.BytesIO()
+    down_sin = MediaIoBaseDownload(fh_sin, req_sin)
+    while not down_sin.next_chunk(): pass
+    fh_sin.seek(0)
+    wb_sin = openpyxl.load_workbook(fh_sin)
+    ws_sin = wb_sin.active
+    
+    for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
+        ws_sin.cell(row=idx, column=1, value=formatar_cep(row.get('CEPINC')))
+        ws_sin.cell(row=idx, column=2, value=formatar_cep(row.get('CEPFIM')))
+        ws_sin.cell(row=idx, column=3, value=row.get('CIDADE', ''))
+        ws_sin.cell(row=idx, column=4, value=row.get('GEOCOM SINCLOG', ''))
+        ws_sin.cell(row=idx, column=5, value=row.get('PRAZO', 0))
+        ws_sin.cell(row=idx, column=6, value=row.get('PRAZO_COLETA_CALC', 0))
+        ws_sin.cell(row=idx, column=7, value=80)
+        ws_sin.cell(row=idx, column=8, value=0)
+        ws_sin.cell(row=idx, column=9, value=row.get('CLASSIFICAÇÃO DE RISCO SINCLOG', ''))
+        ws_sin.cell(row=idx, column=10, value=row.get('CLASSIFICAÇÃO DE RISCO SINCLOG', ''))
+        ws_sin.cell(row=idx, column=11, value=uni_fat)
+        ws_sin.cell(row=idx, column=15, value=uni_dev)
+        ws_sin.cell(row=idx, column=16, value=servico_sinclog)
+        
+    nome_arq_sin = f"Fila de Proposta - {nome_seguro} (Sinclog).xlsx"
+    wb_sin.save(nome_arq_sin)
+    media_sin = MediaFileUpload(nome_arq_sin, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    drive_service.files().create(body={'name': nome_arq_sin, 'parents': [ID_PASTA_SINCLOG]}, media_body=media_sin).execute()
+    os.remove(nome_arq_sin)
+
+    return True, f"✅ Cliente **{cliente}** processado com sucesso!"
+
+# ==========================================
+# 4. A INTERFACE DO SITE
+# ==========================================
+tab_individual, tab_lote = st.tabs(["👤 Geração Individual", "📂 Geração em Lote (Excel)"])
+
+# ----- ABA 1: INDIVIDUAL -----
+with tab_individual:
+    st.subheader("Dados da Operação")
+    col1, col2, col3 = st.columns(3)
+    
+    with col1:
+        cliente_ui = st.text_input("Cliente:", placeholder="Ex: AMARO")
+        uf_origem_ui = st.selectbox("UF Origem:", ["SP", "RJ", "MG", "ES", "SC", "PR", "RS", "BA", "CE", "DF", "GO", "PE"])
+        cd_origem_ui = st.selectbox("CD Origem:", ["300", "490", "590", "1100", "1500", "2500", "2900", "5350"])
+        
+    with col2:
+        cidade_origem_ui = st.text_input("Cidade de Origem:", placeholder="Ex: SÃO PAULO")
+        base_origem_ui = st.text_input("Base Origem 3P:", placeholder="Ex: HOSA")
+        
+    with col3:
+        hora_coleta_ui = st.text_input("Hora de Coleta:", placeholder="Ex: 14:00")
+        regra_prazo_ui = st.selectbox("Regra de Prazo:", ["0 (Igual ao 3P)", "1 (+1 Dia)"])
+        servico_ui = st.selectbox("Serviço Sinclog:", ["ENT_CONV", "SAME_DAY"])
+        
+    st.markdown("---")
+    if st.button("🚀 Gerar Tabelas (Salvar no Drive)", type="primary"):
+        if not cliente_ui or not base_origem_ui:
+            st.error("⚠️ Preencha os campos obrigatórios: Cliente e Base Origem!")
+        else:
+            with st.spinner('Acessando malha e gerando arquivos no Google Drive... (Isso pode levar alguns segundos)'):
+                sucesso, msg = gerar_proposta(cliente_ui, cd_origem_ui, base_origem_ui, uf_origem_ui, cidade_origem_ui, hora_coleta_ui, regra_prazo_ui, servico_ui)
+                if sucesso:
+                    st.success(msg)
+                else:
+                    st.error(msg)
+
+# ----- ABA 2: EM LOTE -----
+with tab_lote:
+    st.subheader("Processamento em Massa via Excel")
+    st.info("Suba sua planilha no mesmo formato do modelo (Colunas: Cliente, CD Origem, Origem 3P, UF Origem, Cidade Origem, Hora Coleta, Regra, Servico Sinclog).")
+    
+    arquivo_lote = st.file_uploader("Suba sua planilha preenchida (.xlsx):", type=["xlsx"])
+    
+    if arquivo_lote is not None:
+        df_lote = pd.read_excel(arquivo_lote)
+        st.dataframe(df_lote.head(5)) 
+        
+        if st.button("🚀 Processar Lote Completo"):
+            # Substituído st.progress por st.info estático para blindar contra bugs do tradutor do navegador
+            msg_status = st.info("Iniciando processamento em lote. Aguarde...")
+            
+            sucessos = 0
+            for i, row in df_lote.iterrows():
+                cli = str(row.get('Cliente', ''))
+                if cli == 'nan' or not cli: continue
+                
+                msg_status.info(f"⏳ Processando cliente {i+1} de {len(df_lote)}: Gerando **{cli}**...")
+                
+                cd_val = str(row.get('CD Origem', '')).replace('.0', '')
+                base_val = str(row.get('Origem 3P', ''))
+                regra_val = str(row.get('Regra', '0'))
+                serv_val = str(row.get('Servico Sinclog', 'ENT_CONV'))
+                
+                suc, _ = gerar_proposta(
+                    cli, cd_val, base_val,
+                    str(row.get('UF Origem', '')), str(row.get('Cidade Origem', '')), 
+                    str(row.get('Hora Coleta', '')), regra_val, serv_val
+                )
+                if suc: sucessos += 1
+            
+            msg_status.empty() # Remove a caixa de loading
+            st.success(f"🎉 Lote finalizado! {sucessos} clientes gerados com sucesso no Drive.")
