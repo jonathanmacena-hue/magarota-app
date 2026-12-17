@@ -11,11 +11,12 @@ import re
 import unicodedata
 from datetime import datetime
 import warnings
+import time
 
 warnings.filterwarnings('ignore')
 
 # ==========================================
-# 1. CONFIGURAÇÕES VISUAIS DO SITE (COM FUNDO ANIMADO)
+# 1. CONFIGURAÇÕES VISUAIS DO SITE 
 # ==========================================
 st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="📦", layout="wide")
 
@@ -44,7 +45,17 @@ estilo_animado = """
 """
 st.markdown(estilo_animado, unsafe_allow_html=True)
 
-# COORDENADAS PARA O MAPA LOGÍSTICO
+# Componente Visual: Caminhão de Progresso 🚚
+def animacao_caminhao(percentual, texto):
+    return f"""
+    <div style="width: 100%; background-color: #e0e0e0; border-radius: 10px; margin-bottom: 10px; overflow: hidden; box-shadow: inset 0 1px 3px rgba(0,0,0,0.2);">
+      <div style="width: {percentual}%; background-color: #0080FF; height: 35px; border-radius: 10px; text-align: right; transition: width 0.5s ease-in-out; display: flex; align-items: center; justify-content: flex-end; padding-right: 10px;">
+         <span style="font-size: 24px; filter: drop-shadow(2px 2px 2px rgba(0,0,0,0.3));">🚚</span>
+      </div>
+    </div>
+    <p style="text-align: center; color: #333; font-weight: bold; margin-top: -5px;">{texto} ({int(percentual)}%)</p>
+    """
+
 COORD_ESTADOS = {
     'SP': [-23.55, -46.63], 'RJ': [-22.91, -43.20], 'MG': [-19.92, -43.94],
     'ES': [-20.32, -40.34], 'PR': [-25.43, -49.27], 'SC': [-27.60, -48.55],
@@ -66,12 +77,14 @@ ID_TEMPLATE_COM = '19mtJ7SD0urLs8Bw-UOCvloTDpBCfBUig'
 ID_TEMPLATE_SINCLOG = '1HMobofD5nGk5NYB_bHH560PSbDPNRPAn'
 ID_PASTA_COMERCIAL_SAIDA = '1zkWgwXiGi2TMk4WzAl_lm84kwkmskuZ4' 
 ID_PASTA_SINCLOG_SAIDA = '1SYoBmqKIm7KlqBC6E1lnoGOe2qo0Y4du'
+ID_PASTA_MIKA_ANALISE = '1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG'
+ID_PASTA_CONSOLIDADO_SAIDA = '15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI' 
 
 PALAVRAS_IGNORAR = ['INTELIPOST', 'BRUDAM', 'ALLPOSTAL', 'SHIPPIFY', 'VTEX', 'SAMSUNG']
 COLUNAS_LIXO = ['PRAZO TOTAL HBHZ', 'PRAZO TOTAL JDF', 'PRAZO TOTAL VSA', 'CEPINI', 'UF', 'UNIDADE ENTREGADORA', 'INTERIORIZACAO', 'CLASSIFICACAO DO RISCO', 'DESCRICAO', 'REGIAO TARIFARIA', 'PRAZO ENTREGA', 'PRAZO COLETA', 'PRAZO DEVOLUCAO', 'PRAZO ENTREGA ULT. MILHA', 'AREA DE RISCO?', 'RISCO EXCEPCIONAL?', 'UNIDADE FATURAMENTO', 'UNIDADE DEVOLUCAO']
 
 # ==========================================
-# 3. AUTENTICAÇÃO E FUNÇÕES BLINDADAS DO DRIVE
+# 3. AUTENTICAÇÃO E FUNÇÕES BLINDADAS
 # ==========================================
 @st.cache_resource
 def autenticar_robo():
@@ -99,31 +112,53 @@ def download_bulletproof(drive_service, file_id):
         return fh
 
 def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
-    """Navega pelo Drive via API de forma Recursiva (Procura em todas as subpastas e na raiz)"""
     arquivos_encontrados = []
-    
-    # 1. Pega os arquivos soltos nesta pasta
     query_arq = f"'{id_pasta_mae}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false"
     try:
-        arqs = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
-        for a in arqs:
-            arquivos_encontrados.append({'pasta': nome_pasta_atual, 'id': a['id'], 'nome': a['name']})
+        arqs_raiz = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
+        for a in arqs_raiz: arquivos_encontrados.append({'pasta': 'Raiz', 'id': a['id'], 'nome': a['name']})
     except: pass
-        
-    # 2. Pega as subpastas e entra nelas (Efeito Raio-X)
+
     query_pastas = f"'{id_pasta_mae}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
     try:
         pastas = drive_service.files().list(q=query_pastas, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
         for p in pastas:
-            if 'HISTORICO' in p['name'].upper() or 'EXCLUSAO' in p['name'].upper():
-                continue
+            if 'HISTORICO' in p['name'].upper() or 'EXCLUSAO' in p['name'].upper(): continue
             arquivos_encontrados.extend(listar_arquivos_drive(drive_service, p['id'], p['name']))
     except: pass
         
     return arquivos_encontrados
 
+@st.cache_data(ttl=3600) 
+def carregar_bases_referencia():
+    drive_service, gc = autenticar_robo()
+    fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
+    xls_3p = pd.ExcelFile(fh_3p)
+    
+    # Base 3P Principal
+    aba_alvo = next((aba for aba in xls_3p.sheet_names if 'TABELA' in aba.upper() or '3P' in aba.upper() or 'ABRANG' in aba.upper()), xls_3p.sheet_names[0])
+    df_3p = pd.read_excel(xls_3p, sheet_name=aba_alvo)
+    df_3p.columns = [str(c).strip().upper() for c in df_3p.columns]
+    
+    # 🎯 NOVA BASE: CEPS COLETA (Motor de Sugestão)
+    df_coleta = pd.DataFrame()
+    if 'CEPS COLETA' in xls_3p.sheet_names:
+        df_coleta = pd.read_excel(xls_3p, sheet_name='CEPS COLETA')
+        df_coleta.columns = [str(c).strip().upper() for c in df_coleta.columns]
+    
+    # De-Para de Filiais
+    planilha = gc.open_by_key(ID_LISTA_FILIAIS)
+    try:
+        linhas = planilha.worksheet("DE-PARA").get_all_values()
+        df_depara = pd.DataFrame(linhas[1:], columns=linhas[0])
+        df_depara = df_depara.loc[:, df_depara.columns != '']
+    except:
+        df_depara = pd.DataFrame()
+        
+    return df_3p, df_coleta, df_depara
+
 # ==========================================
-# 4. FUNÇÕES DE NEGÓCIO (SANEAMENTO E DE-PARA)
+# 4. FUNÇÕES DE NEGÓCIO 
 # ==========================================
 def normalizar_colunas_depara(nome_coluna):
     if pd.isna(nome_coluna): return "UNNAMED"
@@ -150,6 +185,107 @@ def localizar_cabecalho(df_temp):
             return i
     return 0 
 
+def formatar_cep(cep_bruto):
+    if pd.isna(cep_bruto): return ""
+    cep_str = str(cep_bruto).replace('.0', '').strip()
+    return ''.join(filter(str.isdigit, cep_str)).zfill(8)[:5] + "-" + ''.join(filter(str.isdigit, cep_str)).zfill(8)[5:]
+
+def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, hora_coleta, regra_prazo, servico_sinclog):
+    drive_service, _ = autenticar_robo()
+    df_3p, df_coleta, df_depara = carregar_bases_referencia()
+    
+    col_cd = next((c for c in df_3p.columns if 'CD' in c and 'ORIG' in c), 'CD ORIGEM')
+    col_base = next((c for c in df_3p.columns if 'ORIGEM' in c and 'CD' not in c), 'ORIGEM')
+    
+    df_3p['CD_CLEAN'] = df_3p[col_cd].astype(str).apply(lambda x: ''.join(filter(str.isdigit, x)))
+    df_3p['BASE_CLEAN'] = df_3p[col_base].astype(str).str.strip().str.upper()
+    cd_str = ''.join(filter(str.isdigit, str(cd_origem)))
+    base_str = str(base_origem).strip().upper()
+    
+    df_filtrado = df_3p[(df_3p['CD_CLEAN'] == cd_str) & (df_3p['BASE_CLEAN'] == base_str)].copy()
+    if df_filtrado.empty: return False, f"❌ CD '{cd_str}' e Base '{base_str}' não encontrados na Malha 3P."
+
+    col_prazo = next((c for c in df_filtrado.columns if 'PRAZO' in c), 'PRAZO')
+    col_cepinc = next((c for c in df_filtrado.columns if 'CEP' in c and 'INC' in c), 'CEPINC')
+    col_cepfim = next((c for c in df_filtrado.columns if 'CEP' in c and 'FIM' in c), 'CEPFIM')
+    col_estado = next((c for c in df_filtrado.columns if 'ESTADO' in c or 'UF' == c), 'ESTADO')
+    col_cidade = next((c for c in df_filtrado.columns if 'CIDAD' in c), 'CIDADE')
+    col_geocom_fin = next((c for c in df_filtrado.columns if 'GEOCOM' in c and 'FINAN' in c), 'GEOCOM FINANCEIRO')
+    col_geocom_sin = next((c for c in df_filtrado.columns if 'GEOCOM' in c and 'SINC' in c), 'GEOCOM SINCLOG')
+    col_ibge = next((c for c in df_filtrado.columns if 'IBGE' in c), 'IBGE')
+    col_risco_sin = next((c for c in df_filtrado.columns if 'RISCO' in c and 'SINC' in c), 'CLASSIFICAÇÃO DE RISCO SINCLOG')
+    col_risco_atu = next((c for c in df_filtrado.columns if 'RISCO' in c and 'ATUAL' in c), next((c for c in df_filtrado.columns if 'RISCO' in c and 'SINC' not in c), 'CLASSIFICAÇÃO DE RISCO ATUAL'))
+
+    df_filtrado['PRAZO_CALC'] = pd.to_numeric(df_filtrado.get(col_prazo, 0), errors='coerce').fillna(0)
+    if str(regra_prazo) == '1' or '1' in str(regra_prazo): df_filtrado['PRAZO_CALC'] += 1
+    df_filtrado['PRAZO_COLETA_CALC'] = df_filtrado['PRAZO_CALC'] * 2
+
+    uni_fat, uni_dev = "", ""
+    if not df_depara.empty:
+        col_uf = next((c for c in df_depara.columns if 'ESTADO' in c or 'UF' in c), 'ESTADO')
+        col_fat = next((c for c in df_depara.columns if 'FATURA' in c), 'UNIDADE DE FATURAMENTO')
+        col_dev = next((c for c in df_depara.columns if 'DEVOLU' in c), 'UNIDADE DE DEVOLUÇÃO')
+        linha_depara = df_depara[df_depara[col_uf].str.strip().str.upper() == str(uf_origem).strip().upper()]
+        if not linha_depara.empty:
+            uni_fat = linha_depara.iloc[0].get(col_fat, '')
+            uni_dev = linha_depara.iloc[0].get(col_dev, '')
+
+    nome_seguro = re.sub(r'[\\/*?:"<>|]', "-", f"{cliente.strip()} - {base_str}")
+
+    # COMERCIAL
+    fh_com = download_bulletproof(drive_service, ID_TEMPLATE_COM)
+    wb_com = openpyxl.load_workbook(fh_com)
+    ws_req = wb_com['REQUISITOS_COLETA']
+    ws_req['A2'], ws_req['B2'], ws_req['C2'], ws_req['D2'], ws_req['E2'] = "NOVA", cliente, cidade_origem, hora_coleta, base_origem
+    ws_abr = wb_com['Abrangencia']
+    for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
+        ws_abr.cell(row=idx, column=1, value=cidade_origem)
+        ws_abr.cell(row=idx, column=2, value=cliente)
+        ws_abr.cell(row=idx, column=3, value=row.get('BASE_CLEAN', ''))
+        ws_abr.cell(row=idx, column=4, value=row.get(col_cepinc, ''))
+        ws_abr.cell(row=idx, column=5, value=row.get(col_cepfim, ''))
+        ws_abr.cell(row=idx, column=6, value=row.get(col_estado, ''))
+        ws_abr.cell(row=idx, column=7, value=row.get(col_cidade, ''))
+        ws_abr.cell(row=idx, column=8, value=row.get('PRAZO_CALC', 0))
+        ws_abr.cell(row=idx, column=9, value=row.get(col_geocom_fin, ''))
+        ws_abr.cell(row=idx, column=10, value=row.get(col_geocom_sin, ''))
+        ws_abr.cell(row=idx, column=11, value=row.get(col_ibge, ''))
+        ws_abr.cell(row=idx, column=12, value=row.get(col_risco_sin, ''))
+        ws_abr.cell(row=idx, column=13, value=row.get(col_risco_atu, ''))
+    
+    nome_arq_com = f"Fila de Proposta - {nome_seguro}.xlsx"
+    wb_com.save(nome_arq_com)
+    media_com = MediaFileUpload(nome_arq_com, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    drive_service.files().create(body={'name': nome_arq_com, 'parents': [ID_PASTA_COMERCIAL_SAIDA]}, media_body=media_com, supportsAllDrives=True).execute()
+    os.remove(nome_arq_com)
+
+    # SINCLOG
+    fh_sin = download_bulletproof(drive_service, ID_TEMPLATE_SINCLOG)
+    wb_sin = openpyxl.load_workbook(fh_sin)
+    ws_sin = wb_sin.active
+    for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
+        ws_sin.cell(row=idx, column=1, value=formatar_cep(row.get(col_cepinc)))
+        ws_sin.cell(row=idx, column=2, value=formatar_cep(row.get(col_cepfim)))
+        ws_sin.cell(row=idx, column=3, value=row.get(col_cidade, ''))
+        ws_sin.cell(row=idx, column=4, value=row.get(col_geocom_sin, ''))
+        ws_sin.cell(row=idx, column=5, value=row.get('PRAZO_CALC', 0))
+        ws_sin.cell(row=idx, column=6, value=row.get('PRAZO_COLETA_CALC', 0))
+        ws_sin.cell(row=idx, column=7, value=80)
+        ws_sin.cell(row=idx, column=8, value=0)
+        ws_sin.cell(row=idx, column=9, value=row.get(col_risco_sin, ''))
+        ws_sin.cell(row=idx, column=10, value=row.get(col_risco_sin, ''))
+        ws_sin.cell(row=idx, column=11, value=uni_fat)
+        ws_sin.cell(row=idx, column=15, value=uni_dev)
+        ws_sin.cell(row=idx, column=16, value=servico_sinclog)
+        
+    nome_arq_sin = f"Fila de Proposta - {nome_seguro} (Sinclog).xlsx"
+    wb_sin.save(nome_arq_sin)
+    media_sin = MediaFileUpload(nome_arq_sin, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+    drive_service.files().create(body={'name': nome_arq_sin, 'parents': [ID_PASTA_SINCLOG_SAIDA]}, media_body=media_sin, supportsAllDrives=True).execute()
+    os.remove(nome_arq_sin)
+
+    return True, f"✅ Tabelas do cliente **{cliente}** geradas com sucesso!"
+
 # ==========================================
 # 5. TELAS DO PAINEL DE INTELIGÊNCIA
 # ==========================================
@@ -165,68 +301,173 @@ if modulo_selecionado == "🏠 Tela Inicial":
     st.title("🚚 Painel Central - Inteligência Logística")
     st.markdown("Bem-vindo ao seu novo **Portal de Automações Logísticas!** Utilize o menu para acessar as ferramentas de nuvem.")
 
+# ----------------------------------------
+# MÓDULO 1: GERADOR DE PROPOSTAS
+# ----------------------------------------
 elif modulo_selecionado == "📦 1. Gerador de Propostas":
-    st.title("📦 Gerador de Propostas (Em Manutenção)")
-    st.info("Para testar esta ferramenta, acesse o painel pelo menu principal.")
+    st.title("📦 Gerador de Propostas")
+    st.write("Crie novas tabelas de abrangência (Comercial e Sinclog) do zero baseadas na Malha 3P.")
+    
+    # Baixando bases para uso da UI (Cacheado, super rápido)
+    df_3p, df_coleta = pd.DataFrame(), pd.DataFrame()
+    try:
+        df_3p, df_coleta = carregar_bases_referencia()
+    except Exception as e:
+        st.warning(f"Aviso: Não foi possível carregar as bases de referência no momento. ({e})")
+        
+    lista_cds = ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"]
+    
+    tab_ind, tab_lote = st.tabs(["👤 Geração Individual", "📂 Geração em Lote"])
 
+    with tab_ind:
+        col1, col2, col3 = st.columns(3)
+        
+        # 🎯 REORDENAÇÃO: UF e Cidade vêm primeiro para o Motor de Sugestão pensar
+        with col1:
+            cliente_ui = st.text_input("Cliente:", placeholder="Ex: AMARO")
+            uf_origem_ui = st.selectbox("UF Origem:", ["SP", "RJ", "MG", "ES", "SC", "PR", "RS", "BA", "CE", "DF", "GO", "PE"])
+            cidade_origem_ui = st.text_input("Cidade Origem:", placeholder="Ex: SAO PAULO").upper()
+            
+        # 🎯 MOTOR DE SUGESTÃO (Busca na CEPS COLETA)
+        cd_sugerido_idx = 0
+        if cidade_origem_ui and not df_coleta.empty:
+            col_desc = next((c for c in df_coleta.columns if 'DESCRI' in c), 'DESCRICAO')
+            col_uf = next((c for c in df_coleta.columns if 'ESTADO' in c or 'UF' in c), 'ESTADO')
+            col_uni = next((c for c in df_coleta.columns if 'UNIDADE' in c), 'UNIDADE COLETA')
+            
+            match = df_coleta[(df_coleta[col_desc].astype(str).str.upper().str.contains(cidade_origem_ui)) & 
+                              (df_coleta[col_uf].astype(str).str.upper() == uf_origem_ui)]
+            if not match.empty:
+                val_cd = str(match[col_uni].iloc[0]).strip()
+                val_cd = ''.join(filter(str.isdigit, val_cd))
+                if val_cd in lista_cds:
+                    cd_sugerido_idx = lista_cds.index(val_cd)
+                    st.toast(f"💡 Sugestão automática: CD {val_cd} identificado para {cidade_origem_ui}/{uf_origem_ui}.")
+            
+        with col2:
+            # Dropdown já preenchido pela sugestão
+            cd_origem_ui = st.selectbox("CD Origem (Sugestão Ativa):", lista_cds, index=cd_sugerido_idx)
+            base_origem_ui = st.text_input("Base Origem 3P:", placeholder="Ex: HOSA")
+            
+        with col3:
+            hora_coleta_ui = st.text_input("Hora de Coleta:", placeholder="Ex: 14:00")
+            regra_prazo_ui = st.selectbox("Regra de Prazo:", ["0 (Igual ao 3P)", "1 (+1 Dia)"])
+            servico_ui = st.selectbox("Serviço Sinclog:", ["ENT_CONV", "SAME_DAY"])
+            
+        if st.button("🚀 Gerar Tabelas (Drive)", type="primary"):
+            if not cliente_ui or not base_origem_ui: st.error("⚠️ Preencha Cliente e Base Origem!")
+            else:
+                progress_container = st.empty()
+                progress_container.markdown(animacao_caminhao(50, "Acessando malha 3P e gerando arquivos..."), unsafe_allow_html=True)
+                try:
+                    sucesso, msg = gerar_proposta(cliente_ui, cd_origem_ui, base_origem_ui, uf_origem_ui, cidade_origem_ui, hora_coleta_ui, regra_prazo_ui, servico_ui)
+                    progress_container.markdown(animacao_caminhao(100, "Concluído!"), unsafe_allow_html=True)
+                    time.sleep(1)
+                    progress_container.empty()
+                    if sucesso: st.success(msg)
+                    else: st.error(msg)
+                except Exception as e: 
+                    progress_container.empty()
+                    st.error(f"❌ Erro Crítico: {e}")
+
+    with tab_lote:
+        st.info("Suba sua planilha no formato do modelo (Colunas: Cliente, CD Origem, Origem 3P, UF Origem, Cidade Origem, Hora Coleta, Regra, Servico Sinclog).")
+        df_modelo = pd.DataFrame(columns=['Cliente', 'CD Origem', 'Origem 3P', 'UF Origem', 'Cidade Origem', 'Hora Coleta', 'Regra', 'Servico Sinclog'])
+        df_modelo.loc[0] = ['Exemplo LTDA', '300', 'HOSA', 'SP', 'SÃO PAULO', '14:00', '1', 'ENT_CONV']
+        buffer_modelo = io.BytesIO()
+        with pd.ExcelWriter(buffer_modelo, engine='openpyxl') as writer: df_modelo.to_excel(writer, index=False, sheet_name='Fila_Lote')
+        buffer_modelo.seek(0)
+        st.download_button(label="⬇️ Baixar Planilha Modelo", data=buffer_modelo, file_name="Modelo_Fila_Propostas.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+        st.markdown("---")
+        
+        arquivo_lote = st.file_uploader("Suba sua planilha preenchida (.xlsx):", type=["xlsx"])
+        if arquivo_lote is not None:
+            df_lote = pd.read_excel(arquivo_lote)
+            st.dataframe(df_lote.head(5)) 
+            if st.button("🚀 Processar Lote Completo"):
+                progress_container = st.empty()
+                sucessos = 0
+                total_linhas = len(df_lote)
+                for i, row in df_lote.iterrows():
+                    cli = str(row.get('Cliente', ''))
+                    if cli == 'nan' or not cli: continue
+                    pct = ((i + 1) / total_linhas) * 100
+                    progress_container.markdown(animacao_caminhao(pct, f"Gerando {cli}..."), unsafe_allow_html=True)
+                    cd_val = str(row.get('CD Origem', '')).replace('.0', '')
+                    try:
+                        suc, msg = gerar_proposta(cli, cd_val, str(row.get('Origem 3P', '')), str(row.get('UF Origem', '')), str(row.get('Cidade Origem', '')), str(row.get('Hora Coleta', '')), str(row.get('Regra', '0')), str(row.get('Servico Sinclog', 'ENT_CONV')))
+                        if suc: sucessos += 1
+                        else: st.warning(f"Aviso em {cli}: {msg}")
+                    except Exception as e: st.error(f"Erro ao processar {cli}: {e}")
+                progress_container.empty() 
+                st.success(f"🎉 Lote finalizado! {sucessos} clientes gerados com sucesso.")
+
+# ----------------------------------------
+# MÓDULO 8: AUDITORIA DO DRIVE
+# ----------------------------------------
 elif modulo_selecionado == "🔍 2. Auditoria do Drive":
     st.title("🔍 Auditoria de Nomes do Drive")
-    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado.")
+    st.write("Varre a pasta MIKA ANALISE para checar se algum cliente não foi atualizado/renomeado.")
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
-    mes_alvo = st.selectbox("Mês Exigido no Título:", meses_pt, index=10)
+    mes_alvo = st.selectbox("Mês Exigido no Título do Arquivo:", meses_pt, index=10)
     pasta_alvo_ui = st.text_input("ID da Pasta a ser varrida:", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG')
-    
     if st.button("🔍 Iniciar Auditoria", type="primary"):
         with st.spinner("Varrendo o Google Drive..."):
             drive_service, _ = autenticar_robo()
-            arquivos = listar_arquivos_drive(drive_service, pasta_alvo_ui.strip())
-            irregulares = []
-            for arq in arquivos:
-                nome_arq = arq['nome'].upper()
-                if nome_arq.startswith('~$') or not nome_arq.endswith(('.XLSX', '.XLS')): continue
-                if any(p in nome_arq for p in PALAVRAS_IGNORAR): continue
-                if mes_alvo.upper() not in nome_arq:
-                    irregulares.append({'Pasta / Cliente': arq['pasta'], 'Arquivo Irregular': arq['nome']})
-            
-            if irregulares:
-                st.warning(f"⚠️ {len(irregulares)} arquivos estão com o nome desatualizado.")
-                st.dataframe(pd.DataFrame(irregulares))
-            else:
-                st.success(f"✅ SUCESSO ABSOLUTO! A auditoria passou em todos os {len(arquivos)} arquivos oficiais.")
+            try:
+                arquivos = listar_arquivos_drive(drive_service, pasta_alvo_ui.strip())
+                irregulares = []
+                for arq in arquivos:
+                    nome_arq = arq['nome'].upper()
+                    if nome_arq.startswith('~$') or not nome_arq.endswith(('.XLSX', '.CSV', '.XLS')): continue
+                    if any(p in nome_arq for p in PALAVRAS_IGNORAR): continue
+                    if mes_alvo.upper() not in nome_arq:
+                        irregulares.append({'Pasta / Cliente': arq['pasta'], 'Arquivo Irregular': arq['nome']})
+                if irregulares:
+                    st.warning(f"⚠️ {len(irregulares)} arquivos estão com o nome desatualizado.")
+                    st.dataframe(pd.DataFrame(irregulares))
+                else:
+                    st.success(f"✅ SUCESSO ABSOLUTO! A auditoria passou em todos os arquivos encontrados!")
+            except Exception as e:
+                st.error(f"Erro ao acessar a pasta. Verifique o ID e as permissões. ({e})")
 
+# ----------------------------------------
+# MÓDULO 9: SUPER CONSOLIDADOR
+# ----------------------------------------
 elif modulo_selecionado == "📊 3. Super Consolidador":
-    st.title("📊 Super Consolidador & Dashboard")
-    st.write("Gera o CSV unificado de Big Data e apresenta o Raio-X da Malha (Mapas e Gráficos).")
+    st.title("📊 Super Consolidador de Malhas")
+    st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
-    mes_alvo = st.selectbox("Filtrar por Mês:", meses_filtro, index=11)
+    mes_alvo = st.selectbox("Filtrar por Arquivos do Mês:", meses_filtro, index=0)
+    pasta_origem_ui = st.text_input("ID da Pasta de Origem (Onde estão os arquivos):", value='1ypdl4SXSMyiCLQCoiWxob0pzO-00_y40')
+    pasta_saida_ui = st.text_input("ID da Pasta de Destino (Onde salvar o Consolidado):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
     
-    pasta_origem_ui = st.text_input("ID da Pasta de Origem (MIKA ANALISE):", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG')
-    pasta_saida_ui = st.text_input("ID da Pasta de Destino (NOVO CONSOLIDADO):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
-    
-    if st.button("🚀 Gerar Consolidado & Dashboard", type="primary"):
-        msg_status = st.info("Buscando arquivos Excel no Drive...")
+    if st.button("🚀 Gerar Super Arquivo (CSV)", type="primary"):
+        progress_container = st.empty()
+        progress_container.markdown(animacao_caminhao(5, "Buscando arquivos no Drive..."), unsafe_allow_html=True)
         drive_service, _ = autenticar_robo()
         
         try:
             arquivos = listar_arquivos_drive(drive_service, pasta_origem_ui.strip())
         except Exception as e:
+            progress_container.empty()
             st.error(f"Erro ao acessar a pasta de origem. Verifique o ID e as permissões do Robô! ({e})")
             st.stop()
             
         arquivos_para_processar = []
         for arq in arquivos:
             nome_arq = arq['nome'].upper()
-            # 🎯 BLINDAGEM: Apenas XLSX e XLS permitidos aqui
-            if nome_arq.startswith('~$') or not nome_arq.endswith(('.XLSX', '.XLS')): continue
+            if nome_arq.startswith('~$') or not nome_arq.endswith(('.XLSX', '.XLS', '.CSV')): continue
             if any(p in nome_arq for p in PALAVRAS_IGNORAR): continue
             if mes_alvo == '(TODOS)' or mes_alvo.upper() in nome_arq:
                 arquivos_para_processar.append(arq)
                 
         if not arquivos_para_processar:
-            msg_status.warning(f"⚠️ Nenhum arquivo de planilha (.xlsx, .xls) encontrado para este mês na pasta {pasta_origem_ui}.")
+            progress_container.empty()
+            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês (Total lido na pasta: {len(arquivos)} arquivos).")
         else:
-            msg_status.info(f"📦 {len(arquivos_para_processar)} planilhas encontradas. Baixando e empilhando... (Isso vai levar alguns minutos)")
+            progress_container.markdown(animacao_caminhao(10, f"{len(arquivos_para_processar)} arquivos encontrados. Baixando e empilhando..."), unsafe_allow_html=True)
             
             MAX_LINHAS_EXCEL = 950000
             lote_atual, linhas_acumuladas, total_linhas_geradas = 1, 0, 0
@@ -234,8 +475,6 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
             
             dash_clientes = set()
             dash_estado_stats = []
-            
-            my_bar = st.progress(0)
             total_arqs = len(arquivos_para_processar)
             
             def salvar_fatia(lista_dfs_fatia, numero_lote):
@@ -268,20 +507,32 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                 return len(df_cons), nome_csv
 
             for i, arq in enumerate(arquivos_para_processar):
-                my_bar.progress((i + 1) / total_arqs, text=f"Lendo: {arq['nome']}")
+                pct = 10 + (((i + 1) / total_arqs) * 80)
+                progress_container.markdown(animacao_caminhao(pct, f"Lendo: {arq['nome']}"), unsafe_allow_html=True)
+                
                 try:
                     fh = download_bulletproof(drive_service, arq['id'])
-                    df_bruto = pd.read_excel(fh, header=None, sheet_name=None)
                     
-                    nome_aba = next((aba for aba in df_bruto.keys() if 'abrang' in unicodedata.normalize('NFKD', aba.lower()).encode('ASCII', 'ignore').decode('utf-8')), None)
-                    if not nome_aba: continue
+                    if arq['nome'].upper().endswith('.CSV'):
+                        try:
+                            df_oficial = pd.read_csv(fh, sep=';', encoding='utf-8-sig', on_bad_lines='skip')
+                            if len(df_oficial.columns) < 2:
+                                fh.seek(0)
+                                df_oficial = pd.read_csv(fh, sep=',', encoding='utf-8-sig', on_bad_lines='skip')
+                        except:
+                            fh.seek(0)
+                            df_oficial = pd.read_csv(fh, sep=';', encoding='latin1', on_bad_lines='skip')
+                    else:
+                        df_bruto = pd.read_excel(fh, header=None, sheet_name=None)
+                        nome_aba = next((aba for aba in df_bruto.keys() if 'abrang' in unicodedata.normalize('NFKD', aba.lower()).encode('ASCII', 'ignore').decode('utf-8')), None)
+                        if not nome_aba: continue
+                        
+                        df_aba = df_bruto[nome_aba]
+                        idx_cabecalho = localizar_cabecalho(df_aba)
+                        fh.seek(0)
+                        df_oficial = pd.read_excel(fh, header=idx_cabecalho, sheet_name=nome_aba)
                     
-                    df_aba = df_bruto[nome_aba]
-                    idx_cabecalho = localizar_cabecalho(df_aba)
-                    fh.seek(0)
-                    df_oficial = pd.read_excel(fh, header=idx_cabecalho, sheet_name=nome_aba)
                     df_oficial.dropna(axis=1, how='all', inplace=True)
-                    
                     col_cep_temp = next((c for c in df_oficial.columns if 'CEP' in str(c).upper()), None)
                     if col_cep_temp: df_oficial.dropna(subset=[col_cep_temp], inplace=True)
                     
@@ -297,7 +548,7 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                         dash_estado_stats.append(agg)
                     
                     if linhas_acumuladas + len(df_oficial) > MAX_LINHAS_EXCEL and linhas_acumuladas > 0:
-                        msg_status.info(f"Salvando Parte {lote_atual} no Drive...")
+                        progress_container.markdown(animacao_caminhao(pct, f"Salvando Parte {lote_atual} no Drive..."), unsafe_allow_html=True)
                         ls, cam = salvar_fatia(dfs_lote, lote_atual)
                         total_linhas_geradas += ls
                         arquivos_salvos.append(cam)
@@ -312,13 +563,12 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                     st.error(f"Erro ao ler {arq['nome']}: {e}")
             
             if dfs_lote:
-                msg_status.info(f"Salvando última fatia (Parte {lote_atual}) no Drive...")
+                progress_container.markdown(animacao_caminhao(95, f"Salvando última fatia no Drive..."), unsafe_allow_html=True)
                 ls, cam = salvar_fatia(dfs_lote, lote_atual)
                 total_linhas_geradas += ls
                 arquivos_salvos.append(cam)
                     
-            msg_status.empty()
-            my_bar.empty()
+            progress_container.empty()
             st.success(f"✅ CONSOLIDAÇÃO CONCLUÍDA! {total_linhas_geradas:,} faixas processadas e salvas em {len(arquivos_salvos)} arquivo(s) CSV no Drive.")
             
             if dash_estado_stats:
