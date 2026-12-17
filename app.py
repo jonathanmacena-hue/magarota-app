@@ -22,9 +22,7 @@ st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="
 
 estilo_animado = """
 <style>
-    /* Esconde a barra lateral (já que vamos usar menu superior) */
     [data-testid="collapsedControl"] { display: none; }
-    
     .stApp {
         background: linear-gradient(-45deg, #0080FF, #87CEFA, #F0F2F6, #FFFFFF);
         background-size: 400% 400%;
@@ -153,16 +151,19 @@ def carregar_bases_referencia():
             fh_3p.seek(0)
             df_coleta = pd.read_excel(fh_3p, sheet_name=aba_col)
             df_coleta.columns = [str(c).strip().upper() for c in df_coleta.columns]
-    except Exception as e:
-        print(f"Aviso: {e}")
+    except Exception:
         pass
         
+    # 🎯 CORREÇÃO CRÍTICA DO DE-PARA DE FILIAIS
     planilha = gc.open_by_key(ID_LISTA_FILIAIS)
     try:
-        linhas = planilha.worksheet("DE-PARA").get_all_values()
+        # Pega a aba certa e converte os cabeçalhos para maiúsculo
+        aba_depara = next((w for w in planilha.worksheets() if 'PARA' in w.title.upper()), planilha.sheet1)
+        linhas = aba_depara.get_all_values()
         df_depara = pd.DataFrame(linhas[1:], columns=linhas[0])
         df_depara = df_depara.loc[:, df_depara.columns != '']
-    except:
+        df_depara.columns = [str(c).strip().upper() for c in df_depara.columns] # <-- ISSO SALVOU A UNIDADE DE FATURAMENTO
+    except Exception:
         df_depara = pd.DataFrame()
         
     return df_3p, df_coleta, df_depara
@@ -230,15 +231,18 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     if str(regra_prazo) == '1' or '1' in str(regra_prazo): df_filtrado['PRAZO_CALC'] += 1
     df_filtrado['PRAZO_COLETA_CALC'] = df_filtrado['PRAZO_CALC'] * 2
 
+    # 🎯 MAPEAMENTO PRECISO DO DE-PARA
     uni_fat, uni_dev = "", ""
     if not df_depara.empty:
-        col_uf = next((c for c in df_depara.columns if 'ESTADO' in c or 'UF' in c), 'ESTADO')
-        col_fat = next((c for c in df_depara.columns if 'FATURA' in c), 'UNIDADE DE FATURAMENTO')
-        col_dev = next((c for c in df_depara.columns if 'DEVOLU' in c), 'UNIDADE DE DEVOLUÇÃO')
-        linha_depara = df_depara[df_depara[col_uf].str.strip().str.upper() == str(uf_origem).strip().upper()]
-        if not linha_depara.empty:
-            uni_fat = linha_depara.iloc[0].get(col_fat, '')
-            uni_dev = linha_depara.iloc[0].get(col_dev, '')
+        col_uf = next((c for c in df_depara.columns if 'ESTADO' in c or 'UF' in c), None)
+        col_fat = next((c for c in df_depara.columns if 'FATURA' in c), None)
+        col_dev = next((c for c in df_depara.columns if 'DEVOLU' in c), None)
+        
+        if col_uf and col_fat:
+            linha_depara = df_depara[df_depara[col_uf].astype(str).str.strip().str.upper() == str(uf_origem).strip().upper()]
+            if not linha_depara.empty:
+                uni_fat = str(linha_depara.iloc[0][col_fat]).strip()
+                if col_dev: uni_dev = str(linha_depara.iloc[0][col_dev]).strip()
 
     nome_seguro = re.sub(r'[\\/*?:"<>|]', "-", f"{cliente.strip()} - {base_str}")
 
@@ -273,6 +277,17 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     fh_sin = download_bulletproof(drive_service, ID_TEMPLATE_SINCLOG)
     wb_sin = openpyxl.load_workbook(fh_sin)
     ws_sin = wb_sin.active
+    
+    # 🎯 CAÇADOR DINÂMICO DE COLUNAS NO TEMPLATE DO SINCLOG
+    col_unifat_sin, col_unidev_sin, col_servico_sin = 11, 15, 16
+    for c in range(1, ws_sin.max_column + 5):
+        val = ws_sin.cell(row=1, column=c).value
+        if val:
+            v_up = str(val).upper()
+            if 'FATURAMENTO' in v_up: col_unifat_sin = c
+            elif 'DEVOLU' in v_up: col_unidev_sin = c
+            elif 'SERVI' in v_up: col_servico_sin = c
+
     for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
         ws_sin.cell(row=idx, column=1, value=formatar_cep(row.get(col_cepinc)))
         ws_sin.cell(row=idx, column=2, value=formatar_cep(row.get(col_cepfim)))
@@ -284,9 +299,9 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
         ws_sin.cell(row=idx, column=8, value=0)
         ws_sin.cell(row=idx, column=9, value=row.get(col_risco_sin, ''))
         ws_sin.cell(row=idx, column=10, value=row.get(col_risco_sin, ''))
-        ws_sin.cell(row=idx, column=11, value=uni_fat)
-        ws_sin.cell(row=idx, column=15, value=uni_dev)
-        ws_sin.cell(row=idx, column=16, value=servico_sinclog)
+        ws_sin.cell(row=idx, column=col_unifat_sin, value=uni_fat) # Escreve na coluna exata
+        ws_sin.cell(row=idx, column=col_unidev_sin, value=uni_dev)
+        ws_sin.cell(row=idx, column=col_servico_sin, value=servico_sinclog)
         
     nome_arq_sin = f"Fila de Proposta - {nome_seguro} (Sinclog).xlsx"
     wb_sin.save(nome_arq_sin)
@@ -296,19 +311,21 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
-
 # ==========================================
-# 5. HEADER (TOPO DA TELA BLINDADO E SIMPLIFICADO)
+# 5. HEADER (TOPO DA TELA BLINDADO COM HTML PURO)
 # ==========================================
-# CÓDIGO LIVRE DE ERROS DE COLUNA (Simplificado)
-if os.path.exists("logo.png"): 
-    st.image("logo.png", width=120)
-st.title("📦 Painel Central - Inteligência Logística")
-
+# A solução nuclear para o erro do st.columns. 100% imune a quebras!
+st.markdown("""
+<div style='display: flex; align-items: center;'>
+    <h1 style='margin: 0; padding-right: 15px;'>📦</h1>
+    <h2 style='margin: 0; color: #0080FF;'>Painel Central - Inteligência Logística</h2>
+</div>
+""", unsafe_allow_html=True)
 
 # ==========================================
 # 6. MENU DE NAVEGAÇÃO NO TOPO (TABS)
 # ==========================================
+st.write("") # Espaçamento
 tab_inicio, tab_gerador, tab_auditoria, tab_consolidado = st.tabs([
     "🏠 Tela Inicial", 
     "📦 1. Gerador de Propostas", 
@@ -335,9 +352,10 @@ with tab_gerador:
     
     df_3p, df_coleta, df_depara = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
     try:
-        df_3p, df_coleta, df_depara = carregar_bases_referencia()
+        with st.spinner("📥 Baixando Malha 3P e Filiais... (Pode levar 1 minuto no 1º acesso do dia)"):
+            df_3p, df_coleta, df_depara = carregar_bases_referencia()
     except Exception as e:
-        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. ({e})")
+        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. Clique em 'Clear Cache' nos 3 pontinhos. ({e})")
         
     lista_cds = ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"]
     
@@ -451,14 +469,13 @@ with tab_auditoria:
                 st.error(f"Erro ao acessar a pasta. Verifique o ID e as permissões. ({e})")
 
 # ----------------------------------------
-# MÓDULO 9: SUPER CONSOLIDADOR
+# MÓDULO 9: SUPER CONSOLIDADOR E DASHBOARD
 # ----------------------------------------
 with tab_consolidado:
     st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo_cons = st.selectbox("Filtrar por Arquivos do Mês:", meses_filtro, index=0)
-    
     pasta_origem_ui = st.text_input("ID da Pasta de Origem (Onde estão os arquivos):", value='1ypdl4SXSMyiCLQCoiWxob0pzO-00_y40')
     pasta_saida_ui = st.text_input("ID da Pasta de Destino (Onde salvar Consolidado):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
     
