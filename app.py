@@ -296,19 +296,15 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
-# ==========================================
-# 5. HEADER (TOPO DA TELA) - FINALMENTE CORRIGIDO!
-# ==========================================
-# 🎯 AQUI: st.columns com proporção exata de [1 para o Logo, 8 para o Título]. col_logo, col_title = st.columns()
 
-with col_logo:
-    if os.path.exists("logo.png"): 
-        st.image("logo.png", width=80)
-    else: 
-        st.markdown("<h1 style='margin-top:-10px;'>📦</h1>", unsafe_allow_html=True)
+# ==========================================
+# 5. HEADER (TOPO DA TELA BLINDADO E SIMPLIFICADO)
+# ==========================================
+# CÓDIGO LIVRE DE ERROS DE COLUNA (Simplificado)
+if os.path.exists("logo.png"): 
+    st.image("logo.png", width=120)
+st.title("📦 Painel Central - Inteligência Logística")
 
-with col_title:
-    st.markdown("<h2 style='margin-top:-5px;'>Painel Central - Inteligência Logística</h2>", unsafe_allow_html=True)
 
 # ==========================================
 # 6. MENU DE NAVEGAÇÃO NO TOPO (TABS)
@@ -339,10 +335,9 @@ with tab_gerador:
     
     df_3p, df_coleta, df_depara = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
     try:
-        with st.spinner("📥 Baixando Malha 3P e Filiais... (Pode levar 1 minuto no 1º acesso do dia)"):
-            df_3p, df_coleta, df_depara = carregar_bases_referencia()
+        df_3p, df_coleta, df_depara = carregar_bases_referencia()
     except Exception as e:
-        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. Clique em 'Clear Cache' nos 3 pontinhos. ({e})")
+        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. ({e})")
         
     lista_cds = ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"]
     
@@ -456,7 +451,7 @@ with tab_auditoria:
                 st.error(f"Erro ao acessar a pasta. Verifique o ID e as permissões. ({e})")
 
 # ----------------------------------------
-# MÓDULO 9: SUPER CONSOLIDADOR E DASHBOARD
+# MÓDULO 9: SUPER CONSOLIDADOR
 # ----------------------------------------
 with tab_consolidado:
     st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
@@ -489,16 +484,14 @@ with tab_consolidado:
                 
         if not arquivos_para_processar:
             progress_container.empty()
-            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês.")
+            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês (Total lido na pasta: {len(arquivos)} arquivos).")
         else:
             progress_container.markdown(animacao_caminhao(10, f"{len(arquivos_para_processar)} arquivos encontrados. Baixando e empilhando..."), unsafe_allow_html=True)
             
             MAX_LINHAS_EXCEL = 950000
             lote_atual, linhas_acumuladas, total_linhas_geradas = 1, 0, 0
             dfs_lote, arquivos_salvos = [], []
-            
-            dash_clientes = set()
-            dash_estado_stats = []
+            dash_clientes, dash_estado_stats = set(), []
             total_arqs = len(arquivos_para_processar)
             
             def salvar_fatia(lista_dfs_fatia, numero_lote):
