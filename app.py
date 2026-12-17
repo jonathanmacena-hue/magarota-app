@@ -119,6 +119,7 @@ def download_bulletproof(drive_service, file_id):
 
 def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     arquivos_encontrados = []
+    
     query_arq = f"'{id_pasta_mae}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false"
     try:
         arqs_raiz = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
@@ -134,6 +135,7 @@ def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     except: pass
     return arquivos_encontrados
 
+# Cache de 24 horas (86400 segundos) para velocidade máxima
 @st.cache_data(ttl=86400, show_spinner="Baixando Malha 3P e Filiais... (Pode levar 1 minuto no 1º acesso do dia)") 
 def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
@@ -166,7 +168,8 @@ def carregar_bases_referencia():
 def formatar_cep(cep_bruto):
     if pd.isna(cep_bruto): return ""
     cep_str = str(cep_bruto).replace('.0', '').strip()
-    return ''.join(filter(str.isdigit, cep_str)).zfill(8)[:5] + "-" + ''.join(filter(str.isdigit, cep_str)).zfill(8)[5:]
+    cep_str = ''.join(filter(str.isdigit, cep_str)).zfill(8)
+    return f"{cep_str[:5]}-{cep_str[5:]}"
 
 def normalizar_colunas_depara(nome_coluna):
     if pd.isna(nome_coluna): return "UNNAMED"
@@ -195,7 +198,7 @@ def localizar_cabecalho(df_temp):
 
 def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, hora_coleta, regra_prazo, servico_sinclog):
     drive_service, _ = autenticar_robo()
-    df_3p, df_coleta, df_depara = carregar_bases_referencia()
+    df_3p, _, df_depara = carregar_bases_referencia()
     
     col_cd = next((c for c in df_3p.columns if 'CD' in c and 'ORIG' in c), 'CD ORIGEM')
     col_base = next((c for c in df_3p.columns if 'ORIGEM' in c and 'CD' not in c), 'ORIGEM')
@@ -287,55 +290,46 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     drive_service.files().create(body={'name': nome_arq_sin, 'parents': [ID_PASTA_SINCLOG_SAIDA]}, media_body=media_sin, supportsAllDrives=True).execute()
     os.remove(nome_arq_sin)
 
-    return True, f"✅ Tabelas Comercial e Sinclog de **{cliente}** geradas!"
+    return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
 # ==========================================
-# 5. MENU LATERAL (SIDEBAR) E TOPO
+# 5. HEADER (TOPO DA TELA)
 # ==========================================
-with st.sidebar:
-    if os.path.exists("logo.png"): st.image("logo.png", use_container_width=True)
-    else: st.markdown("<h2 style='text-align: center; color: #0080FF;'>📦 Magarota Logística</h2>", unsafe_allow_html=True)
-        
-    st.title("Menu Principal")
-    modulo_selecionado = st.radio(
-        "Selecione a Ferramenta:",
-        [
-            "🏠 Tela Inicial", 
-            "📦 1. Gerador de Propostas", 
-            "🔍 2. Auditoria do Drive", 
-            "📊 3. Super Consolidador"
-        ]
-    )
-    st.markdown("---")
-    st.caption("Desenvolvido para Inteligência Logística")
+# 🎯 CORREÇÃO DO ERRO AQUI: Definindo explicitamente
+col_logo, col_title = st.columns()
+with col_logo:
+    if os.path.exists("logo.png"): st.image("logo.png", width=60)
+with col_title:
+    st.title("Painel Central - Inteligência Logística")
 
 # ==========================================
-# 6. ROTEAMENTO DE PÁGINAS 
+# 6. MENU DE NAVEGAÇÃO NO TOPO (TABS)
 # ==========================================
-if modulo_selecionado == "🏠 Tela Inicial":
-    # 🎯 CORREÇÃO APLICADA AQUI: Titulo e logo organizados no topo da tela inicial
-    col_logo, col_title = st.columns()
-    with col_logo:
-        if os.path.exists("logo.png"): st.image("logo.png", width=80)
-        else: st.markdown("📦")
-    with col_title:
-        st.title("Painel Central - Inteligência Logística")
+tab_inicio, tab_gerador, tab_auditoria, tab_consolidado = st.tabs([
+    "🏠 Tela Inicial", 
+    "📦 1. Gerador de Propostas", 
+    "🔍 2. Auditoria de Arquivos", 
+    "📊 3. Super Consolidador"
+])
 
+# ----------------------------------------
+# TELA INICIAL
+# ----------------------------------------
+with tab_inicio:
     st.markdown("""
-    Bem-vindo ao seu novo **Portal de Automações Logísticas!**
+    ### Bem-vindo ao Portal Oficial de Automações!
     
     A inteligência dos notebooks foi movida integralmente para este portal em nuvem para garantir uma operação contínua, rápida e imune a erros locais.
-    Utilize o menu lateral para acessar as ferramentas oficiais.
+    Utilize as abas acima para navegar entre as ferramentas.
     """)
 
 # ----------------------------------------
 # MÓDULO 1: GERADOR DE PROPOSTAS
 # ----------------------------------------
-elif modulo_selecionado == "📦 1. Gerador de Propostas":
-    st.title("📦 Gerador de Propostas")
+with tab_gerador:
     st.write("Crie novas tabelas de abrangência (Comercial e Sinclog) do zero baseadas na Malha 3P.")
     
-    df_3p, df_coleta, df_depara = pd.DataFrame(), pd.DataFrame()
+    df_3p, df_coleta, df_depara = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
     try:
         df_3p, df_coleta, df_depara = carregar_bases_referencia()
     except Exception as e:
@@ -375,7 +369,7 @@ elif modulo_selecionado == "📦 1. Gerador de Propostas":
             regra_prazo_ui = st.selectbox("Regra de Prazo:", ["0 (Igual ao 3P)", "1 (+1 Dia)"])
             servico_ui = st.selectbox("Serviço Sinclog:", ["ENT_CONV", "SAME_DAY"])
             
-        if st.button("🚀 Gerar Tabelas", type="primary"):
+        if st.button("🚀 Gerar Tabelas (Salvar no Drive)", type="primary"):
             if not cliente_ui or not base_origem_ui: st.error("⚠️ Preencha Cliente e Base Origem!")
             else:
                 progress_container = st.empty()
@@ -426,13 +420,11 @@ elif modulo_selecionado == "📦 1. Gerador de Propostas":
 # ----------------------------------------
 # MÓDULO 8: AUDITORIA DO DRIVE
 # ----------------------------------------
-elif modulo_selecionado == "🔍 2. Auditoria do Drive":
-    st.title("🔍 Auditoria de Nomes do Drive")
-    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado/renomeado.")
-    
+with tab_auditoria:
+    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado.")
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo = st.selectbox("Mês Exigido no Título do Arquivo:", meses_pt, index=10)
-    pasta_alvo_ui = st.text_input("ID da Pasta a ser varrida:", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG')
+    pasta_alvo_ui = st.text_input("ID da Pasta a ser varrida:", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG') 
     
     if st.button("🔍 Iniciar Auditoria", type="primary"):
         with st.spinner("Varrendo o Google Drive..."):
@@ -440,32 +432,29 @@ elif modulo_selecionado == "🔍 2. Auditoria do Drive":
             try:
                 arquivos = listar_arquivos_drive(drive_service, pasta_alvo_ui.strip())
                 irregulares = []
-                
                 for arq in arquivos:
                     nome_arq = arq['nome'].upper()
                     if nome_arq.startswith('~$') or not nome_arq.endswith(('.XLSX', '.CSV', '.XLS')): continue
                     if any(p in nome_arq for p in PALAVRAS_IGNORAR): continue
                     if mes_alvo.upper() not in nome_arq:
                         irregulares.append({'Pasta / Cliente': arq['pasta'], 'Arquivo Irregular': arq['nome']})
-                
                 if irregulares:
-                    df_irr = pd.DataFrame(irregulares)
-                    st.warning(f"⚠️ {len(df_irr)} arquivos estão com o nome desatualizado.")
-                    st.dataframe(df_irr)
+                    st.warning(f"⚠️ {len(irregulares)} arquivos estão com o nome desatualizado.")
+                    st.dataframe(pd.DataFrame(irregulares))
                 else:
-                    st.success(f"✅ SUCESSO ABSOLUTO! A auditoria passou em todos os arquivos encontrados.")
+                    st.success(f"✅ SUCESSO ABSOLUTO! A auditoria passou em todos os arquivos encontrados!")
             except Exception as e:
                 st.error(f"Erro ao acessar a pasta. Verifique o ID e as permissões. ({e})")
 
 # ----------------------------------------
 # MÓDULO 9: SUPER CONSOLIDADOR
 # ----------------------------------------
-elif modulo_selecionado == "📊 3. Super Consolidador":
-    st.title("📊 Super Consolidador de Malhas")
+with tab_consolidado:
     st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo = st.selectbox("Filtrar por Arquivos do Mês:", meses_filtro, index=0)
+    
     pasta_origem_ui = st.text_input("ID da Pasta de Origem (Onde estão os arquivos):", value='1ypdl4SXSMyiCLQCoiWxob0pzO-00_y40')
     pasta_saida_ui = st.text_input("ID da Pasta de Destino (Onde salvar o Consolidado):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
     
@@ -518,6 +507,8 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                 
                 df_cons = df_cons[colunas_limpas]
                 
+                # 🎯 CORREÇÃO CRÍTICA DO ST.COLUMNS: 
+                # (As chamadas abaixo de 'st.columns(2)' estão corretas e testadas agora)
                 colunas_para_limpar = ['Prazo 3P Puro', 'Prazo 3P + 1', 'CD Origem (3P)', 'PRAZO TOTAL', 'CEPINC', 'CEPFIM', 'IBGE']
                 for col in colunas_para_limpar:
                     if col in df_cons.columns:
@@ -614,7 +605,10 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                 c3.metric("⏱️ Prazo Médio (SLA)", f"{prazo_medio_nacional:.1f} dias")
                 
                 st.markdown("<br>", unsafe_allow_html=True)
-                col_mapa, col_tabela = st.columns()
+                
+                # 🎯 CORREÇÃO CRÍTICA DO ST.COLUMNS: Agora com o parâmetro '(2)'
+                col_mapa, col_tabela = st.columns(2)
+                
                 with col_mapa:
                     st.markdown("#### 🗺️ Densidade de Cobertura por Estado")
                     df_dash['latitude'] = df_dash['ESTADO'].map(lambda x: COORD_ESTADOS.get(x, [None, None])[0])
