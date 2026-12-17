@@ -293,8 +293,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
 # ==========================================
 # 5. HEADER (TOPO DA TELA)
-# ==========================================
-col_logo, col_title = st.columns()
+# ==========================================col_logo, col_title = st.columns()
 with col_logo:
     if os.path.exists("logo.png"): st.image("logo.png", width=60)
 with col_title:
@@ -622,4 +621,6 @@ with tab_consolidado:
                         st.map(df_mapa, size='size', color='#0080FF', zoom=3)
                 with col_tabela:
                     st.markdown("#### 🏆 Ranking de Volume")
-                    df_ranking = df_dash[['ESTADO', 'faixas', 'Prazo Médio (Dias)
+                    df_ranking = df_dash[['ESTADO', 'faixas', 'Prazo Médio (Dias)']].sort_values('faixas', ascending=False)
+                    df_ranking.rename(columns={'faixas': 'Qtd de Faixas'}, inplace=True)
+                    st.dataframe(df_ranking, hide_index=True, use_container_width=True)
