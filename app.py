@@ -18,11 +18,12 @@ warnings.filterwarnings('ignore')
 # ==========================================
 # 1. CONFIGURAÇÕES VISUAIS DO SITE 
 # ==========================================
+# Mudamos para collapsed, assim o menu lateral fica como uma gaveta que você abre só quando quer a IA
 st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="📦", layout="wide", initial_sidebar_state="collapsed")
 
 estilo_animado = """
 <style>
-    [data-testid="collapsedControl"] { display: none; }
+    /* REMOVIDO o código que escondia a barra lateral para o Agente poder aparecer! */
     .stApp {
         background: linear-gradient(-45deg, #0080FF, #87CEFA, #F0F2F6, #FFFFFF);
         background-size: 400% 400%;
@@ -40,7 +41,7 @@ estilo_animado = """
         border-radius: 10px;
     }
     section[data-testid="stSidebar"] {
-        background-color: #FFFFFF !important;
+        background-color: #F8F9FA !important;
     }
     div[data-testid="stTabs"] button {
         font-size: 18px !important;
@@ -71,7 +72,6 @@ COORD_ESTADOS = {
     'AM': [-3.11, -60.02], 'AP': [0.03, -51.06], 'RR': [2.82, -60.67],
     'RO': [-8.76, -63.90], 'AC': [-9.97, -67.82], 'TO': [-10.18, -48.33]
 }
-
 TODAS_UFS = sorted(list(COORD_ESTADOS.keys()))
 
 # ==========================================
@@ -308,7 +308,43 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
 # ==========================================
-# 5. HEADER (TOPO DA TELA BLINDADO COM HTML PURO)
+# 5. AGENT MAGAROTA (CHATBOT NO MENU LATERAL)
+# ==========================================
+with st.sidebar:
+    st.markdown("<h3 style='text-align: center; color: #0080FF;'>🤖 Suporte Magarota</h3>", unsafe_allow_html=True)
+    st.info("Utilize este espaço para tirar dúvidas com a Inteligência Artificial sobre a operação logística ou sobre o painel.")
+    
+    if "messages" not in st.session_state:
+        st.session_state.messages = [{"role": "assistant", "content": "Olá, Jonathan! Sou o Agent Magarota. Como posso te ajudar na operação hoje?"}]
+        
+    for msg in st.session_state.messages:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+            
+    if prompt := st.chat_input("Digite sua dúvida aqui..."):
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+            
+        with st.chat_message("assistant"):
+            try:
+                import google.generativeai as genai
+                chave_gemini = st.secrets.get("GEMINI_API_KEY", "")
+                if not chave_gemini:
+                    st.warning("⚠️ Adicione a chave `GEMINI_API_KEY` nos Secrets do site para o Assistente funcionar.")
+                else:
+                    genai.configure(api_key=chave_gemini)
+                    model = genai.GenerativeModel('gemini-1.5-flash', system_instruction="Você é o Agent Magarota, assistente de logística da Magazine Luiza. Ajude o usuário de forma amigável e objetiva.")
+                    history = [{"role": m["role"] if m["role"] == "user" else "model", "parts": [m["content"]]} for m in st.session_state.messages[:-1]]
+                    chat = model.start_chat(history=history)
+                    response = chat.send_message(prompt)
+                    st.markdown(response.text)
+                    st.session_state.messages.append({"role": "assistant", "content": response.text})
+            except Exception as e:
+                st.error(f"Erro de Conexão com a IA: {e}")
+
+# ==========================================
+# 6. HEADER (TOPO DA TELA BLINDADO COM HTML PURO)
 # ==========================================
 st.markdown("""
 <div style='display: flex; align-items: center;'>
@@ -319,15 +355,13 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 # ==========================================
-# 6. MENU DE NAVEGAÇÃO NO TOPO (TABS)
+# 7. MENU DE NAVEGAÇÃO NO TOPO (TABS PRINCIPAIS)
 # ==========================================
-st.write("") 
-tab_inicio, tab_gerador, tab_auditoria, tab_consolidado, tab_agente = st.tabs([
+tab_inicio, tab_gerador, tab_auditoria, tab_consolidado = st.tabs([
     "🏠 Tela Inicial", 
     "📦 1. Gerador de Propostas", 
     "🔍 2. Auditoria de Arquivos", 
-    "📊 3. Super Consolidador",
-    "🤖 4. Agent Magarota"
+    "📊 3. Super Consolidador"
 ])
 
 # ----------------------------------------
@@ -339,6 +373,8 @@ with tab_inicio:
     
     A inteligência dos notebooks foi movida integralmente para este portal em nuvem para garantir uma operação contínua, rápida e imune a erros locais.
     Utilize as abas acima para navegar entre as ferramentas.
+    
+    👉 **Precisa de ajuda?** Clique na setinha superior esquerda `( > )` para falar com a nossa Inteligência Artificial!
     """)
 
 # ----------------------------------------
@@ -354,8 +390,7 @@ with tab_gerador:
     except Exception as e:
         st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. Clique em 'Clear Cache' nos 3 pontinhos. ({e})")
         
-    # 🎯 DINÂMICA: Puxando todos os CDs existentes direto da Malha 3P!
-    lista_cds = ["300", "350", "490", "590", "991", "996", "1100", "1500", "2500", "2900", "5350"] # Fallback
+    lista_cds = ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"]
     if not df_3p.empty:
         col_cd_busca = next((c for c in df_3p.columns if 'CD' in c and 'ORIG' in c), None)
         if col_cd_busca:
@@ -383,11 +418,11 @@ with tab_gerador:
             match = df_coleta[(df_coleta[col_desc].astype(str).str.upper().str.contains(cidade_origem_ui)) & (df_coleta[col_uf].astype(str).str.upper() == uf_origem_ui)]
             if not match.empty:
                 val_cd = str(match[col_uni].iloc[0]).strip()
-                base_sugerida = str(match[col_uni].iloc[0]).strip().upper()
-                val_cd = ''.join(filter(str.isdigit, val_cd))
-                if val_cd in lista_cds:
-                    cd_sugerido_idx = lista_cds.index(val_cd)
-                    st.toast(f"💡 Auto-Fill: Base {base_sugerida} sugerida para {cidade_origem_ui}!")
+                base_sugerida = val_cd.upper()
+                num_cd = ''.join(filter(str.isdigit, val_cd))
+                if num_cd in lista_cds:
+                    cd_sugerido_idx = lista_cds.index(num_cd)
+                st.toast(f"💡 Auto-Fill: Base {base_sugerida} sugerida para {cidade_origem_ui}!")
             
         with colB:
             cd_origem_ui = st.selectbox("CD Origem (Números):", lista_cds, index=cd_sugerido_idx)
@@ -398,7 +433,7 @@ with tab_gerador:
             regra_prazo_ui = st.selectbox("Regra de Prazo:", ["0 (Igual ao 3P)", "1 (+1 Dia)"])
             servico_ui = st.selectbox("Serviço Sinclog:", ["ENT_CONV", "SAME_DAY"])
             
-        if st.button("🚀 Gerar Tabelas (Salvar no Drive)", type="primary"):
+        if st.button("🚀 Gerar Tabelas", type="primary"):
             if not cliente_ui or not base_origem_ui: st.error("⚠️ Preencha Cliente e Base Origem!")
             else:
                 progress_container = st.empty()
@@ -479,10 +514,11 @@ with tab_auditoria:
 # MÓDULO 9: SUPER CONSOLIDADOR E DASHBOARD
 # ----------------------------------------
 with tab_consolidado:
-    st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
+    st.write("Varre qualquer pasta, lê abas 'Abrangência', alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo_cons = st.selectbox("Filtrar por Arquivos do Mês:", meses_filtro, index=0)
+    
     pasta_origem_ui = st.text_input("ID da Pasta de Origem (Onde estão os arquivos):", value='1ypdl4SXSMyiCLQCoiWxob0pzO-00_y40')
     pasta_saida_ui = st.text_input("ID da Pasta de Destino (Onde salvar Consolidado):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
     
@@ -508,7 +544,7 @@ with tab_consolidado:
                 
         if not arquivos_para_processar:
             progress_container.empty()
-            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês (Total lido na pasta: {len(arquivos)} arquivos).")
+            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês.")
         else:
             progress_container.markdown(animacao_caminhao(10, f"{len(arquivos_para_processar)} arquivos encontrados. Baixando e empilhando..."), unsafe_allow_html=True)
             
@@ -637,39 +673,3 @@ with tab_consolidado:
                     df_ranking = df_dash[['ESTADO', 'faixas', 'Prazo Médio (Dias)']].sort_values('faixas', ascending=False)
                     df_ranking.rename(columns={'faixas': 'Qtd de Faixas'}, inplace=True)
                     st.dataframe(df_ranking, hide_index=True, use_container_width=True)
-
-# ----------------------------------------
-# MÓDULO 4: AGENT MAGAROTA (CHATBOT IA)
-# ----------------------------------------
-with tab_agente:
-    st.title("🤖 Agent Magarota")
-    st.markdown("Converse com o Assistente de IA para tirar dúvidas sobre a operação logística e a utilização do painel.")
-    
-    if "messages" not in st.session_state:
-        st.session_state.messages = [{"role": "assistant", "content": "Olá! Sou o Agent Magarota. Como posso ajudar você hoje?"}]
-        
-    for msg in st.session_state.messages:
-        with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
-            
-    if prompt := st.chat_input("Digite sua dúvida aqui..."):
-        st.session_state.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.markdown(prompt)
-            
-        with st.chat_message("assistant"):
-            try:
-                import google.generativeai as genai
-                chave_gemini = st.secrets.get("GEMINI_API_KEY", "")
-                if not chave_gemini:
-                    st.warning("⚠️ O Assistente está dormindo! Para ligá-lo, adicione a variável `GEMINI_API_KEY` com sua chave do Google AI Studio nas configurações (Secrets) do Streamlit.")
-                else:
-                    genai.configure(api_key=chave_gemini)
-                    model = genai.GenerativeModel('gemini-1.5-flash', system_instruction="Você é o Agent Magarota, um assistente especializado em inteligência logística do Magazine Luiza. Você tira dúvidas sobre como usar o Portal de Automação, criação de propostas, consolidação de dados e SLAs.")
-                    history = [{"role": m["role"] if m["role"] == "user" else "model", "parts": [m["content"]]} for m in st.session_state.messages[:-1]]
-                    chat = model.start_chat(history=history)
-                    response = chat.send_message(prompt)
-                    st.markdown(response.text)
-                    st.session_state.messages.append({"role": "assistant", "content": response.text})
-            except Exception as e:
-                st.error(f"Erro na conexão com a IA: {e}")
