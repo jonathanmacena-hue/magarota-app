@@ -66,8 +66,6 @@ ID_TEMPLATE_COM = '19mtJ7SD0urLs8Bw-UOCvloTDpBCfBUig'
 ID_TEMPLATE_SINCLOG = '1HMobofD5nGk5NYB_bHH560PSbDPNRPAn'
 ID_PASTA_COMERCIAL_SAIDA = '1zkWgwXiGi2TMk4WzAl_lm84kwkmskuZ4' 
 ID_PASTA_SINCLOG_SAIDA = '1SYoBmqKIm7KlqBC6E1lnoGOe2qo0Y4du'
-ID_PASTA_MIKA_ANALISE = '1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG'
-ID_PASTA_CONSOLIDADO_SAIDA = '15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI' 
 
 PALAVRAS_IGNORAR = ['INTELIPOST', 'BRUDAM', 'ALLPOSTAL', 'SHIPPIFY', 'VTEX', 'SAMSUNG']
 COLUNAS_LIXO = ['PRAZO TOTAL HBHZ', 'PRAZO TOTAL JDF', 'PRAZO TOTAL VSA', 'CEPINI', 'UF', 'UNIDADE ENTREGADORA', 'INTERIORIZACAO', 'CLASSIFICACAO DO RISCO', 'DESCRICAO', 'REGIAO TARIFARIA', 'PRAZO ENTREGA', 'PRAZO COLETA', 'PRAZO DEVOLUCAO', 'PRAZO ENTREGA ULT. MILHA', 'AREA DE RISCO?', 'RISCO EXCEPCIONAL?', 'UNIDADE FATURAMENTO', 'UNIDADE DEVOLUCAO']
@@ -119,7 +117,6 @@ def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
         for p in pastas:
             if 'HISTORICO' in p['name'].upper() or 'EXCLUSAO' in p['name'].upper():
                 continue
-            # Chama a função de novo para mergulhar na subpasta
             arquivos_encontrados.extend(listar_arquivos_drive(drive_service, p['id'], p['name']))
     except: pass
         
@@ -177,15 +174,16 @@ elif modulo_selecionado == "🔍 2. Auditoria do Drive":
     st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado.")
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo = st.selectbox("Mês Exigido no Título:", meses_pt, index=10)
+    pasta_alvo_ui = st.text_input("ID da Pasta a ser varrida:", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG')
     
     if st.button("🔍 Iniciar Auditoria", type="primary"):
         with st.spinner("Varrendo o Google Drive..."):
             drive_service, _ = autenticar_robo()
-            arquivos = listar_arquivos_drive(drive_service, ID_PASTA_MIKA_ANALISE)
+            arquivos = listar_arquivos_drive(drive_service, pasta_alvo_ui.strip())
             irregulares = []
             for arq in arquivos:
                 nome_arq = arq['nome'].upper()
-                if nome_arq.startswith('~$') or not nome_arq.endswith(('.XLSX', '.CSV', '.XLS')): continue
+                if nome_arq.startswith('~$') or not nome_arq.endswith(('.XLSX', '.XLS')): continue
                 if any(p in nome_arq for p in PALAVRAS_IGNORAR): continue
                 if mes_alvo.upper() not in nome_arq:
                     irregulares.append({'Pasta / Cliente': arq['pasta'], 'Arquivo Irregular': arq['nome']})
@@ -201,33 +199,39 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
     st.write("Gera o CSV unificado de Big Data e apresenta o Raio-X da Malha (Mapas e Gráficos).")
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
-    # 🎯 DICA: Use "(Todos)" para forçar ele a ler a pasta inteira!
-    mes_alvo = st.selectbox("Filtrar por Mês:", meses_filtro, index=0) 
+    mes_alvo = st.selectbox("Filtrar por Mês:", meses_filtro, index=11)
+    
+    pasta_origem_ui = st.text_input("ID da Pasta de Origem (MIKA ANALISE):", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG')
+    pasta_saida_ui = st.text_input("ID da Pasta de Destino (NOVO CONSOLIDADO):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
     
     if st.button("🚀 Gerar Consolidado & Dashboard", type="primary"):
-        msg_status = st.info("Buscando arquivos no Drive...")
+        msg_status = st.info("Buscando arquivos Excel no Drive...")
         drive_service, _ = autenticar_robo()
-        arquivos = listar_arquivos_drive(drive_service, ID_PASTA_MIKA_ANALISE)
         
+        try:
+            arquivos = listar_arquivos_drive(drive_service, pasta_origem_ui.strip())
+        except Exception as e:
+            st.error(f"Erro ao acessar a pasta de origem. Verifique o ID e as permissões do Robô! ({e})")
+            st.stop()
+            
         arquivos_para_processar = []
         for arq in arquivos:
             nome_arq = arq['nome'].upper()
+            # 🎯 BLINDAGEM: Apenas XLSX e XLS permitidos aqui
             if nome_arq.startswith('~$') or not nome_arq.endswith(('.XLSX', '.XLS')): continue
             if any(p in nome_arq for p in PALAVRAS_IGNORAR): continue
             if mes_alvo == '(TODOS)' or mes_alvo.upper() in nome_arq:
                 arquivos_para_processar.append(arq)
                 
         if not arquivos_para_processar:
-            msg_status.warning(f"⚠️ Nenhum arquivo encontrado no Drive (Total lido: {len(arquivos)} arquivos). Verifique se o Mês selecionado confere com o nome dos arquivos.")
+            msg_status.warning(f"⚠️ Nenhum arquivo de planilha (.xlsx, .xls) encontrado para este mês na pasta {pasta_origem_ui}.")
         else:
-            msg_status.info(f"📦 {len(arquivos_para_processar)} arquivos encontrados. Baixando e empilhando... (Isso vai levar alguns minutos)")
+            msg_status.info(f"📦 {len(arquivos_para_processar)} planilhas encontradas. Baixando e empilhando... (Isso vai levar alguns minutos)")
             
-            # Variáveis do Arquivo e do Dashboard
             MAX_LINHAS_EXCEL = 950000
             lote_atual, linhas_acumuladas, total_linhas_geradas = 1, 0, 0
             dfs_lote, arquivos_salvos = [], []
             
-            # Dados de Dashboard (Memória Leve)
             dash_clientes = set()
             dash_estado_stats = []
             
@@ -249,7 +253,6 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                 
                 df_cons = df_cons[colunas_limpas]
                 
-                # Tratamento Decimal (.0)
                 colunas_para_limpar = ['Prazo 3P Puro', 'Prazo 3P + 1', 'CD Origem (3P)', 'PRAZO TOTAL', 'CEPINC', 'CEPFIM', 'IBGE']
                 for col in colunas_para_limpar:
                     if col in df_cons.columns:
@@ -260,11 +263,10 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                 
                 df_cons.to_csv(nome_csv, index=False, sep=';', encoding='utf-8-sig')
                 media_csv = MediaFileUpload(nome_csv, mimetype='text/csv')
-                drive_service.files().create(body={'name': nome_csv, 'parents': [ID_PASTA_CONSOLIDADO_SAIDA]}, media_body=media_csv, supportsAllDrives=True).execute()
+                drive_service.files().create(body={'name': nome_csv, 'parents': [pasta_saida_ui.strip()]}, media_body=media_csv, supportsAllDrives=True).execute()
                 os.remove(nome_csv)
                 return len(df_cons), nome_csv
 
-            # Varredura dos arquivos (Download e Preparo)
             for i, arq in enumerate(arquivos_para_processar):
                 my_bar.progress((i + 1) / total_arqs, text=f"Lendo: {arq['nome']}")
                 try:
@@ -286,16 +288,13 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                     df_oficial.columns = [normalizar_colunas_depara(c) for c in df_oficial.columns]
                     df_oficial.insert(0, 'NOME_DO_ARQUIVO', arq['nome'])
                     
-                    # --- EXTRAÇÃO DE DADOS PARA O DASHBOARD ---
                     dash_clientes.add(arq['nome'])
                     if 'ESTADO' in df_oficial.columns:
                         col_prz = next((c for c in df_oficial.columns if 'PRAZO TOTAL' in c or 'PRAZO' in c), None)
                         temp_dash = df_oficial[['ESTADO']].copy()
                         temp_dash['PRAZO'] = pd.to_numeric(df_oficial[col_prz], errors='coerce').fillna(0) if col_prz else 0
-                        
                         agg = temp_dash.groupby('ESTADO').agg(faixas=('ESTADO', 'count'), soma_prazo=('PRAZO', 'sum')).reset_index()
                         dash_estado_stats.append(agg)
-                    # ----------------------------------------
                     
                     if linhas_acumuladas + len(df_oficial) > MAX_LINHAS_EXCEL and linhas_acumuladas > 0:
                         msg_status.info(f"Salvando Parte {lote_atual} no Drive...")
@@ -312,7 +311,6 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                 except Exception as e:
                     st.error(f"Erro ao ler {arq['nome']}: {e}")
             
-            # Salva o restinho
             if dfs_lote:
                 msg_status.info(f"Salvando última fatia (Parte {lote_atual}) no Drive...")
                 ls, cam = salvar_fatia(dfs_lote, lote_atual)
@@ -323,17 +321,10 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
             my_bar.empty()
             st.success(f"✅ CONSOLIDAÇÃO CONCLUÍDA! {total_linhas_geradas:,} faixas processadas e salvas em {len(arquivos_salvos)} arquivo(s) CSV no Drive.")
             
-            # ==========================================
-            # RENDERIZAÇÃO DO DASHBOARD (MAPAS E GRÁFICOS)
-            # ==========================================
             if dash_estado_stats:
                 st.markdown("---")
                 st.subheader("📊 Raio-X da Malha (Dashboards de BI)")
-                
-                # Une os pequenos relatórios em um só
                 df_dash = pd.concat(dash_estado_stats).groupby('ESTADO').sum().reset_index()
-                
-                # Remove lixo de digitação na coluna Estado
                 df_dash['ESTADO'] = df_dash['ESTADO'].astype(str).str.upper().str.strip().str[:2]
                 df_dash = df_dash[df_dash['ESTADO'].isin(COORD_ESTADOS.keys())]
                 
@@ -341,28 +332,21 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                 prazo_medio_nacional = (df_dash['soma_prazo'].sum() / total_faixas) if total_faixas > 0 else 0
                 df_dash['Prazo Médio (Dias)'] = (df_dash['soma_prazo'] / df_dash['faixas']).round(1)
                 
-                # Três cartões de indicadores (KPIs)
                 c1, c2, c3 = st.columns(3)
                 c1.metric("📌 Total de Arquivos", f"{len(dash_clientes)}")
                 c2.metric("📦 Volume de Faixas (CEPs)", f"{total_faixas:,}".replace(',','.'))
                 c3.metric("⏱️ Prazo Médio (SLA)", f"{prazo_medio_nacional:.1f} dias")
                 
                 st.markdown("<br>", unsafe_allow_html=True)
-                
-                # MAPA VS TABELA
                 col_mapa, col_tabela = st.columns()
-                
                 with col_mapa:
                     st.markdown("#### 🗺️ Densidade de Cobertura por Estado")
-                    st.markdown("O tamanho das bolhas indica o volume de faixas atendidas em cada região.")
                     df_dash['latitude'] = df_dash['ESTADO'].map(lambda x: COORD_ESTADOS.get(x, [None, None])[0])
                     df_dash['longitude'] = df_dash['ESTADO'].map(lambda x: COORD_ESTADOS.get(x, [None, None]))
                     df_mapa = df_dash.dropna(subset=['latitude', 'longitude']).copy()
-                    
                     if not df_mapa.empty:
                         df_mapa['size'] = (df_mapa['faixas'] / df_mapa['faixas'].max()) * 15000
                         st.map(df_mapa, size='size', color='#0080FF', zoom=3)
-                
                 with col_tabela:
                     st.markdown("#### 🏆 Ranking de Volume")
                     df_ranking = df_dash[['ESTADO', 'faixas', 'Prazo Médio (Dias)']].sort_values('faixas', ascending=False)
