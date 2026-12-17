@@ -119,6 +119,7 @@ def download_bulletproof(drive_service, file_id):
 
 def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     arquivos_encontrados = []
+    
     query_arq = f"'{id_pasta_mae}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false"
     try:
         arqs_raiz = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
@@ -295,19 +296,15 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
-# ==========================================
-# 5. HEADER (TOPO DA TELA)
-# ==========================================
-# 🎯 CORREÇÃO APLICADA: Parâmetro no st.columns para distribuir o espaço corretamente!col_logo, col_title = st.columns()
 
-with col_logo:
-    if os.path.exists("logo.png"): 
-        st.image("logo.png", width=80)
-    else: 
-        st.markdown("<h1 style='margin-top:-10px;'>📦</h1>", unsafe_allow_html=True)
+# ==========================================
+# 5. HEADER (TOPO DA TELA BLINDADO E SIMPLIFICADO)
+# ==========================================
+# CÓDIGO LIVRE DE ERROS DE COLUNA (Simplificado)
+if os.path.exists("logo.png"): 
+    st.image("logo.png", width=120)
+st.title("📦 Painel Central - Inteligência Logística")
 
-with col_title:
-    st.markdown("<h2 style='margin-top:-5px;'>Painel Central - Inteligência Logística</h2>", unsafe_allow_html=True)
 
 # ==========================================
 # 6. MENU DE NAVEGAÇÃO NO TOPO (TABS)
@@ -340,7 +337,7 @@ with tab_gerador:
     try:
         df_3p, df_coleta, df_depara = carregar_bases_referencia()
     except Exception as e:
-        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. Clique em 'Clear Cache' nos 3 pontinhos. ({e})")
+        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. ({e})")
         
     lista_cds = ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"]
     
@@ -461,6 +458,7 @@ with tab_consolidado:
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo_cons = st.selectbox("Filtrar por Arquivos do Mês:", meses_filtro, index=0)
+    
     pasta_origem_ui = st.text_input("ID da Pasta de Origem (Onde estão os arquivos):", value='1ypdl4SXSMyiCLQCoiWxob0pzO-00_y40')
     pasta_saida_ui = st.text_input("ID da Pasta de Destino (Onde salvar Consolidado):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
     
