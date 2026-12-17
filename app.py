@@ -16,15 +16,12 @@ import time
 warnings.filterwarnings('ignore')
 
 # ==========================================
-# 1. CONFIGURAÇÕES VISUAIS DO SITE
+# 1. CONFIGURAÇÕES VISUAIS DO SITE 
 # ==========================================
-st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="📦", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="📦", layout="wide", initial_sidebar_state="expanded")
 
 estilo_animado = """
 <style>
-    /* Esconde a barra lateral (já que vamos usar menu superior) */
-    [data-testid="collapsedControl"] { display: none; }
-    
     .stApp {
         background: linear-gradient(-45deg, #0080FF, #87CEFA, #F0F2F6, #FFFFFF);
         background-size: 400% 400%;
@@ -41,7 +38,9 @@ estilo_animado = """
         padding: 15px;
         border-radius: 10px;
     }
-    /* Estilo para as abas do menu superior */
+    section[data-testid="stSidebar"] {
+        background-color: #FFFFFF !important;
+    }
     div[data-testid="stTabs"] button {
         font-size: 18px !important;
         font-weight: bold !important;
@@ -83,6 +82,7 @@ ID_PASTA_COMERCIAL_SAIDA = '1zkWgwXiGi2TMk4WzAl_lm84kwkmskuZ4'
 ID_PASTA_SINCLOG_SAIDA = '1SYoBmqKIm7KlqBC6E1lnoGOe2qo0Y4du'
 ID_PASTA_MIKA_ANALISE = '1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG'
 ID_PASTA_CONSOLIDADO_SAIDA = '15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI' 
+
 PALAVRAS_IGNORAR = ['INTELIPOST', 'BRUDAM', 'ALLPOSTAL', 'SHIPPIFY', 'VTEX', 'SAMSUNG']
 COLUNAS_LIXO = ['PRAZO TOTAL HBHZ', 'PRAZO TOTAL JDF', 'PRAZO TOTAL VSA', 'CEPINI', 'UF', 'UNIDADE ENTREGADORA', 'INTERIORIZACAO', 'CLASSIFICACAO DO RISCO', 'DESCRICAO', 'REGIAO TARIFARIA', 'PRAZO ENTREGA', 'PRAZO COLETA', 'PRAZO DEVOLUCAO', 'PRAZO ENTREGA ULT. MILHA', 'AREA DE RISCO?', 'RISCO EXCEPCIONAL?', 'UNIDADE FATURAMENTO', 'UNIDADE DEVOLUCAO']
 
@@ -116,10 +116,11 @@ def download_bulletproof(drive_service, file_id):
 
 def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     arquivos_encontrados = []
+    
     query_arq = f"'{id_pasta_mae}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false"
     try:
         arqs_raiz = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
-        for a in arqs_raiz: arquivos_encontrados.append({'pasta': 'Raiz', 'id': a['id'], 'nome': a['name']})
+        for a in arqs_raiz: arquivos_encontrados.append({'pasta': nome_pasta_atual, 'id': a['id'], 'nome': a['name']})
     except: pass
 
     query_pastas = f"'{id_pasta_mae}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
@@ -131,7 +132,8 @@ def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     except: pass
     return arquivos_encontrados
 
-@st.cache_data(ttl=3600, show_spinner="Baixando Malha 3P e Filiais pela 1ª vez... (Isto pode levar 1 minuto)") 
+# Cache de 24 horas (86400 segundos) para velocidade máxima
+@st.cache_data(ttl=86400, show_spinner="Baixando Malha 3P e Filiais... (Pode levar 1 minuto no 1º acesso do dia)") 
 def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
@@ -141,7 +143,6 @@ def carregar_bases_referencia():
     df_3p = pd.read_excel(xls_3p, sheet_name=aba_alvo)
     df_3p.columns = [str(c).strip().upper() for c in df_3p.columns]
     
-    # 🎯 CAÇADOR DA ABA DE CEPS DE COLETA
     df_coleta = pd.DataFrame()
     if 'CEPS COLETA' in [a.upper() for a in xls_3p.sheet_names]:
         aba_col = next(a for a in xls_3p.sheet_names if 'CEPS COLETA' in a.upper())
@@ -156,7 +157,6 @@ def carregar_bases_referencia():
     except:
         df_depara = pd.DataFrame()
         
-    # 🎯 CORREÇÃO: AGORA DEVOLVE OS 3 PACOTES
     return df_3p, df_coleta, df_depara
 
 # ==========================================
@@ -165,7 +165,8 @@ def carregar_bases_referencia():
 def formatar_cep(cep_bruto):
     if pd.isna(cep_bruto): return ""
     cep_str = str(cep_bruto).replace('.0', '').strip()
-    return ''.join(filter(str.isdigit, cep_str)).zfill(8)[:5] + "-" + ''.join(filter(str.isdigit, cep_str)).zfill(8)[5:]
+    cep_str = ''.join(filter(str.isdigit, cep_str)).zfill(8)
+    return f"{cep_str[:5]}-{cep_str[5:]}"
 
 def normalizar_colunas_depara(nome_coluna):
     if pd.isna(nome_coluna): return "UNNAMED"
@@ -194,8 +195,6 @@ def localizar_cabecalho(df_temp):
 
 def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, hora_coleta, regra_prazo, servico_sinclog):
     drive_service, _ = autenticar_robo()
-    
-    # 🎯 CORREÇÃO NO DESEMPACOTAMENTO: Recebe os 3, mas o _ (underscore) ignora a df_coleta aqui dentro, já que usamos ela só na tela
     df_3p, _, df_depara = carregar_bases_referencia()
     
     col_cd = next((c for c in df_3p.columns if 'CD' in c and 'ORIG' in c), 'CD ORIGEM')
@@ -290,48 +289,50 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
+# ==========================================
+# 5. MENU LATERAL (SIDEBAR)
+# ==========================================
+with st.sidebar:
+    if os.path.exists("logo.png"): st.image("logo.png", use_container_width=True)
+    else: st.markdown("<h2 style='text-align: center; color: #0080FF;'>📦 Magarota Logística</h2>", unsafe_allow_html=True)
+        
+    st.title("Menu Principal")
+    modulo_selecionado = st.radio(
+        "Selecione a Ferramenta:",
+        [
+            "🏠 Tela Inicial", 
+            "📦 1. Gerador de Propostas", 
+            "🔍 2. Auditoria do Drive", 
+            "📊 3. Super Consolidador"
+        ]
+    )
+    st.markdown("---")
+    st.caption("Desenvolvido para Inteligência Logística")
 
 # ==========================================
-# 5. HEADER (TOPO DA TELA)
-# ==========================================col_logo, col_title = st.columns()
-with col_logo:
-    if os.path.exists("logo.png"): st.image("logo.png", width=60)
-with col_title:
-    st.title("Painel Central - Inteligência Logística")
-
+# 6. ROTEAMENTO DE PÁGINAS 
 # ==========================================
-# 6. MENU DE NAVEGAÇÃO NO TOPO (TABS)
-# ==========================================
-tab_inicio, tab_gerador, tab_auditoria, tab_consolidado = st.tabs([
-    "🏠 Tela Inicial", 
-    "📦 1. Gerador de Propostas", 
-    "🔍 2. Auditoria de Arquivos", 
-    "📊 3. Super Consolidador"
-])
-
-# ----------------------------------------
-# TELA INICIAL
-# ----------------------------------------
-with tab_inicio:
+if modulo_selecionado == "🏠 Tela Inicial":
+    st.title("🚚 Painel Central - Inteligência Logística")
     st.markdown("""
-    ### Bem-vindo ao Portal Oficial de Automações!
+    Bem-vindo ao seu novo **Portal de Automações Logísticas!**
     
     A inteligência dos notebooks foi movida integralmente para este portal em nuvem para garantir uma operação contínua, rápida e imune a erros locais.
-    Utilize as abas acima para navegar entre as ferramentas.
+    Utilize o menu lateral para acessar as ferramentas oficiais.
     """)
 
 # ----------------------------------------
 # MÓDULO 1: GERADOR DE PROPOSTAS
 # ----------------------------------------
-with tab_gerador:
+elif modulo_selecionado == "📦 1. Gerador de Propostas":
+    st.title("📦 Gerador de Propostas")
     st.write("Crie novas tabelas de abrangência (Comercial e Sinclog) do zero baseadas na Malha 3P.")
     
-    # 🎯 CORREÇÃO: Tenta carregar as bases blindadas
     df_3p, df_coleta, df_depara = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
     try:
         df_3p, df_coleta, df_depara = carregar_bases_referencia()
     except Exception as e:
-        st.warning(f"Aviso: Ocorreu um problema no primeiro carregamento. Clique em 'Clear Cache' nos 3 pontinhos. ({e})")
+        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. Clique em 'Clear Cache' nos 3 pontinhos. ({e})")
         
     lista_cds = ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"]
     
@@ -367,7 +368,7 @@ with tab_gerador:
             regra_prazo_ui = st.selectbox("Regra de Prazo:", ["0 (Igual ao 3P)", "1 (+1 Dia)"])
             servico_ui = st.selectbox("Serviço Sinclog:", ["ENT_CONV", "SAME_DAY"])
             
-        if st.button("🚀 Gerar Tabelas", type="primary"):
+        if st.button("🚀 Gerar Tabelas (Salvar no Drive)", type="primary"):
             if not cliente_ui or not base_origem_ui: st.error("⚠️ Preencha Cliente e Base Origem!")
             else:
                 progress_container = st.empty()
@@ -418,8 +419,9 @@ with tab_gerador:
 # ----------------------------------------
 # MÓDULO 8: AUDITORIA DO DRIVE
 # ----------------------------------------
-with tab_auditoria:
-    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado/renomeado.")
+elif modulo_selecionado == "🔍 2. Auditoria do Drive":
+    st.title("🔍 Auditoria de Nomes do Drive")
+    st.write("Varre pastas do Google Drive para checar se algum cliente não foi atualizado/renomeado.")
     
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo = st.selectbox("Mês Exigido no Título do Arquivo:", meses_pt, index=10)
@@ -451,7 +453,8 @@ with tab_auditoria:
 # ----------------------------------------
 # MÓDULO 9: SUPER CONSOLIDADOR
 # ----------------------------------------
-with tab_consolidado:
+elif modulo_selecionado == "📊 3. Super Consolidador":
+    st.title("📊 Super Consolidador de Malhas")
     st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
@@ -504,8 +507,7 @@ with tab_consolidado:
                     c_up = str(c).upper().strip()
                     c_up_norm = unicodedata.normalize('NFKD', c_up).encode('ASCII', 'ignore').decode('utf-8')
                     c_sem = c_up_norm.replace('?', '')
-                    if 'UNNAMED' in c_up: continue
-                    if c_up_norm in lixo_norm or c_sem in [l.replace('?', '') for l in lixo_norm]: continue
+                    if 'UNNAMED' in c_up or c_up_norm in lixo_norm or c_sem in [l.replace('?', '') for l in lixo_norm]: continue
                     colunas_limpas.append(c)
                 
                 df_cons = df_cons[colunas_limpas]
@@ -524,7 +526,6 @@ with tab_consolidado:
                 os.remove(nome_csv)
                 return len(df_cons), nome_csv
 
-            # Varredura de extração
             for i, arq in enumerate(arquivos_para_processar):
                 pct = 10 + (((i + 1) / total_arqs) * 80)
                 progress_container.markdown(animacao_caminhao(pct, f"Lendo: {arq['nome']}"), unsafe_allow_html=True)
@@ -532,7 +533,6 @@ with tab_consolidado:
                 try:
                     fh = download_bulletproof(drive_service, arq['id'])
                     
-                    # 🎯 SE FOR CSV: Lê Direto
                     if arq['nome'].upper().endswith('.CSV'):
                         try:
                             df_oficial = pd.read_csv(fh, sep=';', encoding='utf-8-sig', on_bad_lines='skip')
@@ -542,8 +542,6 @@ with tab_consolidado:
                         except:
                             fh.seek(0)
                             df_oficial = pd.read_csv(fh, sep=';', encoding='latin1', on_bad_lines='skip')
-                    
-                    # 🎯 SE FOR EXCEL: Procura a Aba 'Abrangência'
                     else:
                         df_bruto = pd.read_excel(fh, header=None, sheet_name=None)
                         nome_aba = next((aba for aba in df_bruto.keys() if 'abrang' in unicodedata.normalize('NFKD', aba.lower()).encode('ASCII', 'ignore').decode('utf-8')), None)
