@@ -16,7 +16,7 @@ import time
 warnings.filterwarnings('ignore')
 
 # ==========================================
-# 1. CONFIGURAÇÕES VISUAIS DO SITE 
+# 1. CONFIGURAÇÕES VISUAIS DO SITE E CSS
 # ==========================================
 st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="📦", layout="wide", initial_sidebar_state="collapsed")
 
@@ -25,6 +25,7 @@ estilo_animado = """
     /* Esconde a barra lateral (já que vamos usar menu superior) */
     [data-testid="collapsedControl"] { display: none; }
     
+    /* Fundo Animado (Gradiente se movendo por trás) */
     .stApp {
         background: linear-gradient(-45deg, #0080FF, #87CEFA, #F0F2F6, #FFFFFF);
         background-size: 400% 400%;
@@ -35,15 +36,19 @@ estilo_animado = """
         50% { background-position: 100% 50%; }
         100% { background-position: 0% 50%; }
     }
+    
+    /* Caixa Central Branca (Abraça todo o conteúdo de forma elegante) */
+    .block-container {
+        background-color: rgba(255, 255, 255, 0.95);
+        padding: 2rem 3rem !important;
+        border-radius: 15px;
+        margin-top: 2rem;
+        margin-bottom: 2rem;
+        box-shadow: 0 8px 20px rgba(0,0,0,0.15);
+    }
+    
     .widget-label { color: #333333 !important; font-weight: bold; font-size: 14px; }
-    div[data-testid="stVerticalBlock"] > div {
-        background-color: rgba(255, 255, 255, 0.90);
-        padding: 15px;
-        border-radius: 10px;
-    }
-    section[data-testid="stSidebar"] {
-        background-color: #FFFFFF !important;
-    }
+    
     div[data-testid="stTabs"] button {
         font-size: 18px !important;
         font-weight: bold !important;
@@ -135,7 +140,8 @@ def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     except: pass
     return arquivos_encontrados
 
-@st.cache_data(ttl=86400, show_spinner="Baixando Malha 3P e Filiais... (Pode levar 1 minuto no 1º acesso do dia)") 
+# 🎯 MUDANÇA: show_spinner=False para usarmos um manual mais bonito na tela
+@st.cache_data(ttl=86400, show_spinner=False) 
 def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
@@ -202,6 +208,8 @@ def localizar_cabecalho(df_temp):
 
 def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, hora_coleta, regra_prazo, servico_sinclog):
     drive_service, _ = autenticar_robo()
+    
+    # 🎯 CORREÇÃO: Usando a base em cache local sem rebobinamento pesado!
     df_3p, _, df_depara = carregar_bases_referencia()
     
     col_cd = next((c for c in df_3p.columns if 'CD' in c and 'ORIG' in c), 'CD ORIGEM')
@@ -296,15 +304,18 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
-
 # ==========================================
-# 5. HEADER (TOPO DA TELA BLINDADO E SIMPLIFICADO)
-# ==========================================
-# CÓDIGO LIVRE DE ERROS DE COLUNA (Simplificado)
-if os.path.exists("logo.png"): 
-    st.image("logo.png", width=120)
-st.title("📦 Painel Central - Inteligência Logística")
+# 5. HEADER (TOPO DA TELA COM PROPORÇÃO CORRETA)
+# ==========================================col_logo, col_title = st.columns()
 
+with col_logo:
+    if os.path.exists("logo.png"): 
+        st.image("logo.png", width=80)
+    else: 
+        st.markdown("<h1 style='margin-top:-10px;'>📦</h1>", unsafe_allow_html=True)
+
+with col_title:
+    st.markdown("<h2 style='margin-top:-5px;'>Painel Central - Inteligência Logística</h2>", unsafe_allow_html=True)
 
 # ==========================================
 # 6. MENU DE NAVEGAÇÃO NO TOPO (TABS)
@@ -335,9 +346,11 @@ with tab_gerador:
     
     df_3p, df_coleta, df_depara = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
     try:
-        df_3p, df_coleta, df_depara = carregar_bases_referencia()
+        # 🎯 CORREÇÃO DO SPINNER: Fica alinhado aqui no topo e some rápido!
+        with st.spinner("📥 Baixando Malha 3P e Filiais... (Pode levar 1 minuto no 1º acesso do dia)"):
+            df_3p, df_coleta, df_depara = carregar_bases_referencia()
     except Exception as e:
-        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. ({e})")
+        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. Clique em 'Clear Cache' nos 3 pontinhos. ({e})")
         
     lista_cds = ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"]
     
@@ -451,14 +464,13 @@ with tab_auditoria:
                 st.error(f"Erro ao acessar a pasta. Verifique o ID e as permissões. ({e})")
 
 # ----------------------------------------
-# MÓDULO 9: SUPER CONSOLIDADOR
+# MÓDULO 9: SUPER CONSOLIDADOR E DASHBOARD
 # ----------------------------------------
 with tab_consolidado:
     st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo_cons = st.selectbox("Filtrar por Arquivos do Mês:", meses_filtro, index=0)
-    
     pasta_origem_ui = st.text_input("ID da Pasta de Origem (Onde estão os arquivos):", value='1ypdl4SXSMyiCLQCoiWxob0pzO-00_y40')
     pasta_saida_ui = st.text_input("ID da Pasta de Destino (Onde salvar Consolidado):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
     
@@ -484,7 +496,7 @@ with tab_consolidado:
                 
         if not arquivos_para_processar:
             progress_container.empty()
-            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês (Total lido na pasta: {len(arquivos)} arquivos).")
+            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês.")
         else:
             progress_container.markdown(animacao_caminhao(10, f"{len(arquivos_para_processar)} arquivos encontrados. Baixando e empilhando..."), unsafe_allow_html=True)
             
