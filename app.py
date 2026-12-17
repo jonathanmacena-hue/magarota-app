@@ -16,7 +16,7 @@ import time
 warnings.filterwarnings('ignore')
 
 # ==========================================
-# 1. CONFIGURAÇÕES VISUAIS DO SITE E HEADER (SEM COLUNAS, 100% SEGURO)
+# 1. CONFIGURAÇÕES VISUAIS DO SITE 
 # ==========================================
 st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="📦", layout="wide", initial_sidebar_state="collapsed")
 
@@ -50,15 +50,6 @@ estilo_animado = """
 """
 st.markdown(estilo_animado, unsafe_allow_html=True)
 
-# 🎯 HEADER EM HTML PURO (O SEGREDO PARA NUNCA MAIS QUEBRAR)
-st.markdown("""
-<div style='display: flex; align-items: center;'>
-    <img src='https://logodownload.org/wp-content/uploads/2014/07/magazine-luiza-logo-1.png' width='80' style='margin-right: 20px;' onerror="this.style.display='none'">
-    <h2 style='margin: 0; color: #0080FF;'>Painel Central - Inteligência Logística</h2>
-</div>
-<br>
-""", unsafe_allow_html=True)
-
 def animacao_caminhao(percentual, texto):
     return f"""
     <div style="width: 100%; background-color: #e0e0e0; border-radius: 10px; margin-bottom: 10px; overflow: hidden; box-shadow: inset 0 1px 3px rgba(0,0,0,0.2);">
@@ -80,6 +71,8 @@ COORD_ESTADOS = {
     'AM': [-3.11, -60.02], 'AP': [0.03, -51.06], 'RR': [2.82, -60.67],
     'RO': [-8.76, -63.90], 'AC': [-9.97, -67.82], 'TO': [-10.18, -48.33]
 }
+
+TODAS_UFS = sorted(list(COORD_ESTADOS.keys())) # Lista completa e em ordem alfabética!
 
 # ==========================================
 # 2. IDs DO GOOGLE DRIVE 
@@ -142,7 +135,7 @@ def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     except: pass
     return arquivos_encontrados
 
-@st.cache_data(ttl=86400, show_spinner=False) 
+@st.cache_data(ttl=86400, show_spinner="Baixando Malha 3P e Filiais... (Pode levar 1 minuto no 1º acesso do dia)") 
 def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
@@ -169,7 +162,7 @@ def carregar_bases_referencia():
         linhas = aba_depara.get_all_values()
         df_depara = pd.DataFrame(linhas[1:], columns=linhas[0])
         df_depara = df_depara.loc[:, df_depara.columns != '']
-        df_depara.columns = [str(c).strip().upper() for c in df_depara.columns]
+        df_depara.columns = [str(c).strip().upper() for c in df_depara.columns] # 🎯 SANEAMENTO VOLTOU!
     except:
         df_depara = pd.DataFrame()
         
@@ -238,11 +231,13 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     if str(regra_prazo) == '1' or '1' in str(regra_prazo): df_filtrado['PRAZO_CALC'] += 1
     df_filtrado['PRAZO_COLETA_CALC'] = df_filtrado['PRAZO_CALC'] * 2
 
+    # 🎯 MAPEAMENTO PRECISO DO DE-PARA DE FILIAIS
     uni_fat, uni_dev = "", ""
     if not df_depara.empty:
         col_uf = next((c for c in df_depara.columns if 'ESTADO' in c or 'UF' in c), None)
         col_fat = next((c for c in df_depara.columns if 'FATURA' in c), None)
         col_dev = next((c for c in df_depara.columns if 'DEVOLU' in c), None)
+        
         if col_uf and col_fat:
             linha_depara = df_depara[df_depara[col_uf].astype(str).str.strip().str.upper() == str(uf_origem).strip().upper()]
             if not linha_depara.empty:
@@ -283,6 +278,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     wb_sin = openpyxl.load_workbook(fh_sin)
     ws_sin = wb_sin.active
     
+    # 🎯 CAÇADOR DINÂMICO DE COLUNAS NO TEMPLATE DO SINCLOG
     col_unifat_sin, col_unidev_sin, col_servico_sin = 11, 15, 16
     for c in range(1, ws_sin.max_column + 5):
         val = ws_sin.cell(row=1, column=c).value
@@ -316,7 +312,19 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
 # ==========================================
-# 5. MENU DE NAVEGAÇÃO NO TOPO (TABS)
+# 5. HEADER (TOPO DA TELA BLINDADO COM HTML PURO)
+# ==========================================
+# 🎯 Solução Nuclear: Sem st.columns para evitar qualquer quebra. Feito em HTML puro!
+st.markdown("""
+<div style='display: flex; align-items: center;'>
+    <img src='https://logodownload.org/wp-content/uploads/2014/07/magazine-luiza-logo-1.png' width='80' style='margin-right: 20px;' onerror="this.style.display='none'">
+    <h2 style='margin: 0; color: #0080FF;'>Painel Central - Inteligência Logística</h2>
+</div>
+<br>
+""", unsafe_allow_html=True)
+
+# ==========================================
+# 6. MENU DE NAVEGAÇÃO NO TOPO (TABS)
 # ==========================================
 st.write("") 
 tab_inicio, tab_gerador, tab_auditoria, tab_consolidado = st.tabs([
@@ -359,7 +367,8 @@ with tab_gerador:
         
         with colA:
             cliente_ui = st.text_input("Cliente:", placeholder="Ex: AMARO")
-            uf_origem_ui = st.selectbox("UF Origem:", ["SP", "RJ", "MG", "ES", "SC", "PR", "RS", "BA", "CE", "DF", "GO", "PE"])
+            # 🎯 LISTA COMPLETA DE UFs
+            uf_origem_ui = st.selectbox("UF Origem:", TODAS_UFS, index=TODAS_UFS.index("SP"))
             cidade_origem_ui = st.text_input("Cidade Origem:", placeholder="Ex: SAO PAULO").upper()
             
         cd_sugerido_idx = 0
@@ -462,14 +471,13 @@ with tab_auditoria:
                 st.error(f"Erro ao acessar a pasta. Verifique o ID e as permissões. ({e})")
 
 # ----------------------------------------
-# MÓDULO 9: SUPER CONSOLIDADOR E DASHBOARD
+# MÓDULO 9: SUPER CONSOLIDADOR
 # ----------------------------------------
 with tab_consolidado:
     st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo_cons = st.selectbox("Filtrar por Arquivos do Mês:", meses_filtro, index=0)
-    
     pasta_origem_ui = st.text_input("ID da Pasta de Origem (Onde estão os arquivos):", value='1ypdl4SXSMyiCLQCoiWxob0pzO-00_y40')
     pasta_saida_ui = st.text_input("ID da Pasta de Destino (Onde salvar Consolidado):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
     
@@ -502,9 +510,7 @@ with tab_consolidado:
             MAX_LINHAS_EXCEL = 950000
             lote_atual, linhas_acumuladas, total_linhas_geradas = 1, 0, 0
             dfs_lote, arquivos_salvos = [], []
-            
-            dash_clientes = set()
-            dash_estado_stats = []
+            dash_clientes, dash_estado_stats = set(), []
             total_arqs = len(arquivos_para_processar)
             
             def salvar_fatia(lista_dfs_fatia, numero_lote):
