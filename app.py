@@ -72,7 +72,7 @@ COORD_ESTADOS = {
     'RO': [-8.76, -63.90], 'AC': [-9.97, -67.82], 'TO': [-10.18, -48.33]
 }
 
-TODAS_UFS = sorted(list(COORD_ESTADOS.keys())) # Lista completa e em ordem alfabética!
+TODAS_UFS = sorted(list(COORD_ESTADOS.keys()))
 
 # ==========================================
 # 2. IDs DO GOOGLE DRIVE 
@@ -119,7 +119,6 @@ def download_bulletproof(drive_service, file_id):
 
 def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     arquivos_encontrados = []
-    
     query_arq = f"'{id_pasta_mae}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false"
     try:
         arqs_raiz = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
@@ -162,7 +161,7 @@ def carregar_bases_referencia():
         linhas = aba_depara.get_all_values()
         df_depara = pd.DataFrame(linhas[1:], columns=linhas[0])
         df_depara = df_depara.loc[:, df_depara.columns != '']
-        df_depara.columns = [str(c).strip().upper() for c in df_depara.columns] # 🎯 SANEAMENTO VOLTOU!
+        df_depara.columns = [str(c).strip().upper() for c in df_depara.columns]
     except:
         df_depara = pd.DataFrame()
         
@@ -231,13 +230,11 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     if str(regra_prazo) == '1' or '1' in str(regra_prazo): df_filtrado['PRAZO_CALC'] += 1
     df_filtrado['PRAZO_COLETA_CALC'] = df_filtrado['PRAZO_CALC'] * 2
 
-    # 🎯 MAPEAMENTO PRECISO DO DE-PARA DE FILIAIS
     uni_fat, uni_dev = "", ""
     if not df_depara.empty:
         col_uf = next((c for c in df_depara.columns if 'ESTADO' in c or 'UF' in c), None)
         col_fat = next((c for c in df_depara.columns if 'FATURA' in c), None)
         col_dev = next((c for c in df_depara.columns if 'DEVOLU' in c), None)
-        
         if col_uf and col_fat:
             linha_depara = df_depara[df_depara[col_uf].astype(str).str.strip().str.upper() == str(uf_origem).strip().upper()]
             if not linha_depara.empty:
@@ -278,7 +275,6 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     wb_sin = openpyxl.load_workbook(fh_sin)
     ws_sin = wb_sin.active
     
-    # 🎯 CAÇADOR DINÂMICO DE COLUNAS NO TEMPLATE DO SINCLOG
     col_unifat_sin, col_unidev_sin, col_servico_sin = 11, 15, 16
     for c in range(1, ws_sin.max_column + 5):
         val = ws_sin.cell(row=1, column=c).value
@@ -314,7 +310,6 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 # ==========================================
 # 5. HEADER (TOPO DA TELA BLINDADO COM HTML PURO)
 # ==========================================
-# 🎯 Solução Nuclear: Sem st.columns para evitar qualquer quebra. Feito em HTML puro!
 st.markdown("""
 <div style='display: flex; align-items: center;'>
     <img src='https://logodownload.org/wp-content/uploads/2014/07/magazine-luiza-logo-1.png' width='80' style='margin-right: 20px;' onerror="this.style.display='none'">
@@ -327,11 +322,12 @@ st.markdown("""
 # 6. MENU DE NAVEGAÇÃO NO TOPO (TABS)
 # ==========================================
 st.write("") 
-tab_inicio, tab_gerador, tab_auditoria, tab_consolidado = st.tabs([
+tab_inicio, tab_gerador, tab_auditoria, tab_consolidado, tab_agente = st.tabs([
     "🏠 Tela Inicial", 
     "📦 1. Gerador de Propostas", 
     "🔍 2. Auditoria de Arquivos", 
-    "📊 3. Super Consolidador"
+    "📊 3. Super Consolidador",
+    "🤖 4. Agent Magarota"
 ])
 
 # ----------------------------------------
@@ -358,7 +354,15 @@ with tab_gerador:
     except Exception as e:
         st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. Clique em 'Clear Cache' nos 3 pontinhos. ({e})")
         
-    lista_cds = ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"]
+    # 🎯 DINÂMICA: Puxando todos os CDs existentes direto da Malha 3P!
+    lista_cds = ["300", "350", "490", "590", "991", "996", "1100", "1500", "2500", "2900", "5350"] # Fallback
+    if not df_3p.empty:
+        col_cd_busca = next((c for c in df_3p.columns if 'CD' in c and 'ORIG' in c), None)
+        if col_cd_busca:
+            cds_unicos = df_3p[col_cd_busca].astype(str).apply(lambda x: ''.join(filter(str.isdigit, x)))
+            cds_unicos = cds_unicos[cds_unicos != ''].unique().tolist()
+            if cds_unicos:
+                lista_cds = sorted(cds_unicos, key=lambda x: int(x) if x.isdigit() else 999999)
     
     tab_ind, tab_lote = st.tabs(["👤 Geração Individual", "📂 Geração em Lote"])
 
@@ -367,11 +371,11 @@ with tab_gerador:
         
         with colA:
             cliente_ui = st.text_input("Cliente:", placeholder="Ex: AMARO")
-            # 🎯 LISTA COMPLETA DE UFs
             uf_origem_ui = st.selectbox("UF Origem:", TODAS_UFS, index=TODAS_UFS.index("SP"))
             cidade_origem_ui = st.text_input("Cidade Origem:", placeholder="Ex: SAO PAULO").upper()
             
         cd_sugerido_idx = 0
+        base_sugerida = ""
         if cidade_origem_ui and not df_coleta.empty:
             col_desc = next((c for c in df_coleta.columns if 'DESCRI' in c), 'DESCRICAO')
             col_uf = next((c for c in df_coleta.columns if 'ESTADO' in c or 'UF' in c), 'ESTADO')
@@ -379,21 +383,22 @@ with tab_gerador:
             match = df_coleta[(df_coleta[col_desc].astype(str).str.upper().str.contains(cidade_origem_ui)) & (df_coleta[col_uf].astype(str).str.upper() == uf_origem_ui)]
             if not match.empty:
                 val_cd = str(match[col_uni].iloc[0]).strip()
+                base_sugerida = str(match[col_uni].iloc[0]).strip().upper()
                 val_cd = ''.join(filter(str.isdigit, val_cd))
                 if val_cd in lista_cds:
                     cd_sugerido_idx = lista_cds.index(val_cd)
-                    st.toast(f"💡 Auto-Fill: CD {val_cd} sugerido para {cidade_origem_ui}!")
+                    st.toast(f"💡 Auto-Fill: Base {base_sugerida} sugerida para {cidade_origem_ui}!")
             
         with colB:
-            cd_origem_ui = st.selectbox("CD Origem:", lista_cds, index=cd_sugerido_idx)
-            base_origem_ui = st.text_input("Base Origem 3P:", placeholder="Ex: HOSA")
+            cd_origem_ui = st.selectbox("CD Origem (Números):", lista_cds, index=cd_sugerido_idx)
+            base_origem_ui = st.text_input("Base Origem 3P:", value=base_sugerida, placeholder="Ex: HOSA")
             
         with colC:
             hora_coleta_ui = st.text_input("Hora de Coleta:", placeholder="Ex: 14:00")
             regra_prazo_ui = st.selectbox("Regra de Prazo:", ["0 (Igual ao 3P)", "1 (+1 Dia)"])
             servico_ui = st.selectbox("Serviço Sinclog:", ["ENT_CONV", "SAME_DAY"])
             
-        if st.button("🚀 Gerar Tabelas", type="primary"):
+        if st.button("🚀 Gerar Tabelas (Salvar no Drive)", type="primary"):
             if not cliente_ui or not base_origem_ui: st.error("⚠️ Preencha Cliente e Base Origem!")
             else:
                 progress_container = st.empty()
@@ -471,7 +476,7 @@ with tab_auditoria:
                 st.error(f"Erro ao acessar a pasta. Verifique o ID e as permissões. ({e})")
 
 # ----------------------------------------
-# MÓDULO 9: SUPER CONSOLIDADOR
+# MÓDULO 9: SUPER CONSOLIDADOR E DASHBOARD
 # ----------------------------------------
 with tab_consolidado:
     st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
@@ -503,7 +508,7 @@ with tab_consolidado:
                 
         if not arquivos_para_processar:
             progress_container.empty()
-            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês.")
+            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês (Total lido na pasta: {len(arquivos)} arquivos).")
         else:
             progress_container.markdown(animacao_caminhao(10, f"{len(arquivos_para_processar)} arquivos encontrados. Baixando e empilhando..."), unsafe_allow_html=True)
             
@@ -632,3 +637,39 @@ with tab_consolidado:
                     df_ranking = df_dash[['ESTADO', 'faixas', 'Prazo Médio (Dias)']].sort_values('faixas', ascending=False)
                     df_ranking.rename(columns={'faixas': 'Qtd de Faixas'}, inplace=True)
                     st.dataframe(df_ranking, hide_index=True, use_container_width=True)
+
+# ----------------------------------------
+# MÓDULO 4: AGENT MAGAROTA (CHATBOT IA)
+# ----------------------------------------
+with tab_agente:
+    st.title("🤖 Agent Magarota")
+    st.markdown("Converse com o Assistente de IA para tirar dúvidas sobre a operação logística e a utilização do painel.")
+    
+    if "messages" not in st.session_state:
+        st.session_state.messages = [{"role": "assistant", "content": "Olá! Sou o Agent Magarota. Como posso ajudar você hoje?"}]
+        
+    for msg in st.session_state.messages:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+            
+    if prompt := st.chat_input("Digite sua dúvida aqui..."):
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+            
+        with st.chat_message("assistant"):
+            try:
+                import google.generativeai as genai
+                chave_gemini = st.secrets.get("GEMINI_API_KEY", "")
+                if not chave_gemini:
+                    st.warning("⚠️ O Assistente está dormindo! Para ligá-lo, adicione a variável `GEMINI_API_KEY` com sua chave do Google AI Studio nas configurações (Secrets) do Streamlit.")
+                else:
+                    genai.configure(api_key=chave_gemini)
+                    model = genai.GenerativeModel('gemini-1.5-flash', system_instruction="Você é o Agent Magarota, um assistente especializado em inteligência logística do Magazine Luiza. Você tira dúvidas sobre como usar o Portal de Automação, criação de propostas, consolidação de dados e SLAs.")
+                    history = [{"role": m["role"] if m["role"] == "user" else "model", "parts": [m["content"]]} for m in st.session_state.messages[:-1]]
+                    chat = model.start_chat(history=history)
+                    response = chat.send_message(prompt)
+                    st.markdown(response.text)
+                    st.session_state.messages.append({"role": "assistant", "content": response.text})
+            except Exception as e:
+                st.error(f"Erro na conexão com a IA: {e}")
