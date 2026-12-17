@@ -10,28 +10,63 @@ import os
 import re
 import unicodedata
 from datetime import datetime
+import warnings
+
+warnings.filterwarnings('ignore')
 
 # ==========================================
-# 1. CONFIGURAÇÕES VISUAIS DO SITE
+# 1. CONFIGURAÇÕES VISUAIS DO SITE (COM FUNDO ANIMADO)
 # ==========================================
 st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="📦", layout="wide")
+
+# 🎨 CSS PARA O FUNDO DINÂMICO E ESTILOS
+estilo_animado = """
+<style>
+    /* Fundo Animado (Gradiente se movendo) */
+    .stApp {
+        background: linear-gradient(-45deg, #0080FF, #87CEFA, #F0F2F6, #FFFFFF);
+        background-size: 400% 400%;
+        animation: gradientBG 15s ease infinite;
+    }
+
+    @keyframes gradientBG {
+        0% { background-position: 0% 50%; }
+        50% { background-position: 100% 50%; }
+        100% { background-position: 0% 50%; }
+    }
+
+    /* Garantir que os textos e botões fiquem legíveis */
+    .widget-label { color: #333333 !important; font-weight: bold; font-size: 14px; }
+    
+    /* Fundo semi-transparente para as caixas de conteúdo não sumirem no fundo animado */
+    div[data-testid="stVerticalBlock"] > div {
+        background-color: rgba(255, 255, 255, 0.90);
+        padding: 15px;
+        border-radius: 10px;
+    }
+    
+    /* O menu lateral não recebe o fundo animado, fica sólido para leitura */
+    section[data-testid="stSidebar"] {
+        background-color: #FFFFFF !important;
+    }
+</style>
+"""
+st.markdown(estilo_animado, unsafe_allow_html=True)
 
 # ==========================================
 # 2. IDs DO GOOGLE DRIVE (O Mapa do Robô)
 # ==========================================
-# Bases
+# Bases Oficiais (Leitura)
 ID_MALHA_3P = '1UsSEmgORkGXEl_SXLTMeseYh4koIH3Jy'
 ID_LISTA_FILIAIS = '1pnFQPsfy1sJVFm04SmNmBtdXM-62Fcfgy8auj2q_Bg8'
 ID_TEMPLATE_COM = '19mtJ7SD0urLs8Bw-UOCvloTDpBCfBUig'
 ID_TEMPLATE_SINCLOG = '1HMobofD5nGk5NYB_bHH560PSbDPNRPAn'
 
-# Saídas Módulo 1 (Fila de Propostas)
+# Saídas (Drives Compartilhados - Escrita)
 ID_PASTA_COMERCIAL_SAIDA = '1zkWgwXiGi2TMk4WzAl_lm84kwkmskuZ4' 
 ID_PASTA_SINCLOG_SAIDA = '1SYoBmqKIm7KlqBC6E1lnoGOe2qo0Y4du'
-
-# Pastas Módulos 8 e 9 (Auditoria e Consolidador)
 ID_PASTA_MIKA_ANALISE = '1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG'
-ID_PASTA_CONSOLIDADO_SAIDA = 'COLE_AQUI_O_ID_DA_PASTA_NOVO_CONSOLIDADO' # <--- COLOQUE O ID AQUI!
+ID_PASTA_CONSOLIDADO_SAIDA = '15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI' # <--- ID ATUALIZADO AQUI!
 
 PALAVRAS_IGNORAR = ['INTELIPOST', 'BRUDAM', 'ALLPOSTAL', 'SHIPPIFY', 'VTEX', 'SAMSUNG']
 COLUNAS_LIXO = ['PRAZO TOTAL HBHZ', 'PRAZO TOTAL JDF', 'PRAZO TOTAL VSA', 'CEPINI', 'UF', 'UNIDADE ENTREGADORA', 'INTERIORIZACAO', 'CLASSIFICACAO DO RISCO', 'DESCRICAO', 'REGIAO TARIFARIA', 'PRAZO ENTREGA', 'PRAZO COLETA', 'PRAZO DEVOLUCAO', 'PRAZO ENTREGA ULT. MILHA', 'AREA DE RISCO?', 'RISCO EXCEPCIONAL?', 'UNIDADE FATURAMENTO', 'UNIDADE DEVOLUCAO']
@@ -65,7 +100,7 @@ def download_bulletproof(drive_service, file_id):
         return fh
 
 def listar_arquivos_drive(drive_service, id_pasta_mae):
-    """Navega pelo Drive via API (Substitui o os.walk do Colab)"""
+    """Navega pelo Drive via API (Substitui o os.walk para ler pastas de nuvem corporativas)"""
     query_pastas = f"'{id_pasta_mae}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
     pastas = drive_service.files().list(q=query_pastas, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
     
@@ -98,7 +133,7 @@ def carregar_bases_referencia():
     return df_3p, df_depara
 
 # ==========================================
-# 4. FUNÇÕES DE NEGÓCIO
+# 4. FUNÇÕES DE NEGÓCIO (SANEAMENTO E DE-PARA)
 # ==========================================
 def formatar_cep(cep_bruto):
     if pd.isna(cep_bruto): return ""
@@ -228,7 +263,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     return True, f"✅ Tabelas do cliente **{cliente}** geradas com sucesso!"
 
 # ==========================================
-# 5. CONSTRUÇÃO DA INTERFACE (MENU LATERAL)
+# 5. MENU LATERAL (SIDEBAR)
 # ==========================================
 with st.sidebar:
     if os.path.exists("logo.png"):
@@ -242,7 +277,7 @@ with st.sidebar:
         [
             "🏠 Tela Inicial", 
             "📦 1. Gerador de Propostas", 
-            "🔍 2. Auditoria de Arquivos", 
+            "🔍 2. Auditoria do Drive", 
             "📊 3. Super Consolidador"
         ]
     )
@@ -250,15 +285,24 @@ with st.sidebar:
     st.caption("Desenvolvido para Inteligência Logística")
 
 # ==========================================
-# 6. ROTEAMENTO DAS PÁGINAS
+# 6. ROTEAMENTO DE PÁGINAS (Puxando a ferramenta certa)
 # ==========================================
 if modulo_selecionado == "🏠 Tela Inicial":
     st.title("🚚 Painel Central - Inteligência Logística")
-    st.markdown("Bem-vindo ao seu novo **Portal de Automações Logísticas!** \n\nNavegue pelo menu lateral para acessar as ferramentas oficiais, que agora estão 100% integradas à nuvem.")
+    st.markdown("""
+    Bem-vindo ao seu novo **Portal de Automações Logísticas!**
+    
+    A inteligência dos notebooks foi movida integralmente para este portal em nuvem para garantir uma operação contínua, rápida e imune a erros locais. Navegue pelo menu lateral para acessar as ferramentas.
+    """)
+    st.info("👈 Use o menu à esquerda para começar!")
 
-# --- MÓDULO 1: GERADOR DE PROPOSTAS ---
+# ----------------------------------------
+# MÓDULO 1: GERADOR DE PROPOSTAS
+# ----------------------------------------
 elif modulo_selecionado == "📦 1. Gerador de Propostas":
     st.title("📦 Gerador de Propostas")
+    st.write("Crie novas tabelas de abrangência (Comercial e Sinclog) do zero baseadas na Malha 3P.")
+    
     tab_ind, tab_lote = st.tabs(["👤 Geração Individual", "📂 Geração em Lote"])
 
     with tab_ind:
@@ -286,7 +330,7 @@ elif modulo_selecionado == "📦 1. Gerador de Propostas":
                     except Exception as e: st.error(f"❌ Erro Crítico: {e}")
 
     with tab_lote:
-        st.info("Suba sua planilha no formato do modelo (Colunas: Cliente, CD Origem, Origem 3P, UF Origem, Cidade Origem, Hora Coleta, Regra, Servico Sinclog).")
+        st.info("Preencha a planilha modelo e faça upload para processamento em lote.")
         df_modelo = pd.DataFrame(columns=['Cliente', 'CD Origem', 'Origem 3P', 'UF Origem', 'Cidade Origem', 'Hora Coleta', 'Regra', 'Servico Sinclog'])
         df_modelo.loc[0] = ['Exemplo LTDA', '300', 'HOSA', 'SP', 'SÃO PAULO', '14:00', '1', 'ENT_CONV']
         buffer_modelo = io.BytesIO()
@@ -315,15 +359,17 @@ elif modulo_selecionado == "📦 1. Gerador de Propostas":
                 msg_status.empty() 
                 st.success(f"🎉 Lote finalizado! {sucessos} clientes gerados com sucesso.")
 
-# --- MÓDULO 8: AUDITORIA ---
+# ----------------------------------------
+# MÓDULO 8: AUDITORIA DO DRIVE
+# ----------------------------------------
 elif modulo_selecionado == "🔍 2. Auditoria do Drive":
-    st.title("🔍 Auditoria de Nomes no Drive")
-    st.write("Varre a pasta MIKA ANALISE para checar se algum cliente não foi atualizado.")
+    st.title("🔍 Auditoria de Nomes do Drive")
+    st.write("Varre a pasta MIKA ANALISE para checar se algum cliente não foi atualizado/renomeado.")
     
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
-    mes_alvo = st.selectbox("Mês Exigido no Título:", meses_pt, index=10)
+    mes_alvo = st.selectbox("Mês Exigido no Título do Arquivo:", meses_pt, index=10)
     
-    if st.button("🔍 Auditar Nomes", type="primary"):
+    if st.button("🔍 Iniciar Auditoria", type="primary"):
         with st.spinner("Varrendo o Google Drive..."):
             drive_service, _ = autenticar_robo()
             arquivos = listar_arquivos_drive(drive_service, ID_PASTA_MIKA_ANALISE)
@@ -334,26 +380,28 @@ elif modulo_selecionado == "🔍 2. Auditoria do Drive":
                 if nome_arq.startswith('~$') or not nome_arq.endswith(('.XLSX', '.CSV', '.XLS')): continue
                 if any(p in nome_arq for p in PALAVRAS_IGNORAR): continue
                 if mes_alvo.upper() not in nome_arq:
-                    irregulares.append({'Cliente / Subpasta': arq['pasta'], 'Arquivo Irregular': arq['nome']})
+                    irregulares.append({'Pasta / Cliente': arq['pasta'], 'Arquivo Irregular': arq['nome']})
             
             if irregulares:
                 df_irr = pd.DataFrame(irregulares)
                 st.warning(f"⚠️ {len(df_irr)} arquivos estão com o nome desatualizado.")
                 st.dataframe(df_irr)
             else:
-                st.success(f"✅ SUCESSO ABSOLUTO! A auditoria passou em todos os {len(arquivos)} arquivos oficiais.")
+                st.success(f"✅ SUCESSO ABSOLUTO! A auditoria passou em todos os arquivos da pasta!")
 
-# --- MÓDULO 9: SUPER CONSOLIDADOR ---
+# ----------------------------------------
+# MÓDULO 9: SUPER CONSOLIDADOR
+# ----------------------------------------
 elif modulo_selecionado == "📊 3. Super Consolidador":
-    st.title("📊 Super Consolidador (Big Data)")
-    st.write("Lê a pasta do MIKA ANALISE, unifica cabeçalhos e gera um CSV gigante para ferramentas de BI.")
+    st.title("📊 Super Consolidador de Malhas")
+    st.write("Varre o MIKA ANALISE, alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
-    mes_alvo = st.selectbox("Filtrar Mês:", meses_filtro, index=11)
+    mes_alvo = st.selectbox("Filtrar por Arquivos do Mês:", meses_filtro, index=11)
     
-    if st.button("🚀 Gerar Super Consolidado", type="primary"):
+    if st.button("🚀 Gerar Super Arquivo (CSV)", type="primary"):
         if 'COLE_AQUI' in ID_PASTA_CONSOLIDADO_SAIDA:
-            st.error("⚠️ Atenção: Você esqueceu de colocar o ID da pasta 'NOVO CONSOLIDADO' no código do GitHub!")
+            st.error("⚠️ Atenção: Cole o ID da pasta 'NOVO CONSOLIDADO' no código do GitHub (ID_PASTA_CONSOLIDADO_SAIDA)!")
         else:
             msg_status = st.info("Buscando arquivos no Drive...")
             drive_service, _ = autenticar_robo()
@@ -376,8 +424,49 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                 my_bar = st.progress(0)
                 total_arqs = len(arquivos_para_processar)
                 
+                # Regras Anti-Memória do Excel
+                MAX_LINHAS_EXCEL = 950000
+                lote_atual = 1
+                linhas_acumuladas = 0
+                dfs_lote = []
+                arquivos_salvos = []
+                total_linhas_geradas = 0
+                
+                def salvar_fatia(lista_dfs_fatia, numero_lote):
+                    df_cons = pd.concat(lista_dfs_fatia, ignore_index=True)
+                    df_cons.replace('nan', '', inplace=True)
+                    
+                    # Limpeza das colunas Lixo
+                    colunas_limpas = []
+                    lixo_norm = [unicodedata.normalize('NFKD', c.upper()).encode('ASCII', 'ignore').decode('utf-8') for c in COLUNAS_LIXO]
+                    for c in df_cons.columns:
+                        c_up = str(c).upper().strip()
+                        c_up_norm = unicodedata.normalize('NFKD', c_up).encode('ASCII', 'ignore').decode('utf-8')
+                        c_sem = c_up_norm.replace('?', '')
+                        if 'UNNAMED' in c_up: continue
+                        if c_up_norm in lixo_norm or c_sem in [l.replace('?', '') for l in lixo_norm]: continue
+                        colunas_limpas.append(c)
+                    
+                    df_cons = df_cons[colunas_limpas]
+                    
+                    # Cortar decimais das colunas chaves
+                    colunas_para_limpar = ['Prazo 3P Puro', 'Prazo 3P + 1', 'CD Origem (3P)', 'PRAZO TOTAL', 'CEPINC', 'CEPFIM', 'IBGE']
+                    for col in colunas_para_limpar:
+                        if col in df_cons.columns:
+                            df_cons[col] = df_cons[col].astype(str).str.replace(r'\.0$', '', regex=True).replace('nan', '')
+                            
+                    data_atual = datetime.now().strftime('%Y%m%d_%H%M')
+                    nome_csv = f'Visao_Completa_Abrangencias_{mes_alvo}_{data_atual}_PARTE{numero_lote}.csv'
+                    
+                    df_cons.to_csv(nome_csv, index=False, sep=';', encoding='utf-8-sig')
+                    media_csv = MediaFileUpload(nome_csv, mimetype='text/csv')
+                    drive_service.files().create(body={'name': nome_csv, 'parents': [ID_PASTA_CONSOLIDADO_SAIDA]}, media_body=media_csv, supportsAllDrives=True).execute()
+                    os.remove(nome_csv)
+                    return len(df_cons), nome_csv
+
+                # Varredura de extração
                 for i, arq in enumerate(arquivos_para_processar):
-                    my_bar.progress((i + 1) / total_arqs, text=f"Processando: {arq['nome']}")
+                    my_bar.progress((i + 1) / total_arqs, text=f"Lendo: {arq['nome']}")
                     try:
                         fh = download_bulletproof(drive_service, arq['id'])
                         df_bruto = pd.read_excel(fh, header=None, sheet_name=None)
@@ -402,41 +491,29 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                         
                         df_oficial.columns = [normalizar_colunas_depara(c) for c in df_oficial.columns]
                         df_oficial.insert(0, 'NOME_DO_ARQUIVO', arq['nome'])
-                        lista_dfs.append(df_oficial)
-                    except Exception as e:
-                        st.error(f"Erro em {arq['nome']}: {e}")
                         
-                if lista_dfs:
-                    msg_status.info("🧩 Juntando tabelas e salvando CSV no Drive...")
-                    df_consolidado = pd.concat(lista_dfs, ignore_index=True)
-                    df_consolidado.replace('nan', '', inplace=True)
-                    
-                    # Limpeza lixo
-                    colunas_limpas = []
-                    lixo_norm = [unicodedata.normalize('NFKD', c.upper()).encode('ASCII', 'ignore').decode('utf-8') for c in COLUNAS_LIXO]
-                    for c in df_consolidado.columns:
-                        c_up = str(c).upper().strip()
-                        c_up_norm = unicodedata.normalize('NFKD', c_up).encode('ASCII', 'ignore').decode('utf-8')
-                        c_sem_interrogacao = c_up_norm.replace('?', '')
-                        if 'UNNAMED' in c_up: continue
-                        if c_up_norm in lixo_norm or c_sem_interrogacao in [l.replace('?', '') for l in lixo_norm]: continue
-                        colunas_limpas.append(c)
-                    
-                    df_consolidado = df_consolidado[colunas_limpas]
-                    colunas_para_limpar = ['Prazo 3P Puro', 'Prazo 3P + 1', 'CD Origem (3P)', 'PRAZO TOTAL', 'CEPINC', 'CEPFIM', 'IBGE']
-                    for col in colunas_para_limpar:
-                        if col in df_consolidado.columns:
-                            df_consolidado[col] = df_consolidado[col].astype(str).str.replace(r'\.0$', '', regex=True).replace('nan', '')
+                        if linhas_acumuladas + len(df_oficial) > MAX_LINHAS_EXCEL and linhas_acumuladas > 0:
+                            msg_status.info(f"Salvando Parte {lote_atual} no Drive...")
+                            ls, cam = salvar_fatia(dfs_lote, lote_atual)
+                            total_linhas_geradas += ls
+                            arquivos_salvos.append(cam)
+                            lote_atual += 1
+                            dfs_lote = []
+                            linhas_acumuladas = 0
                             
-                    data_atual = datetime.now().strftime('%Y%m%d_%H%M')
-                    nome_csv = f'Visao_Completa_Abrangencias_{mes_alvo}_{data_atual}.csv'
-                    
-                    # Salva temporário e joga pro drive
-                    df_consolidado.to_csv(nome_csv, index=False, sep=';', encoding='utf-8-sig')
-                    media_csv = MediaFileUpload(nome_csv, mimetype='text/csv')
-                    drive_service.files().create(body={'name': nome_csv, 'parents': [ID_PASTA_CONSOLIDADO_SAIDA]}, media_body=media_csv, supportsAllDrives=True).execute()
-                    os.remove(nome_csv)
-                    
-                    msg_status.empty()
-                    my_bar.empty()
-                    st.success(f"✅ SUCESSO ABSOLUTO! O arquivo CSV com {len(df_consolidado):,} linhas foi salvo na pasta 'NOVO CONSOLIDADO' no Drive Compartilhado.")
+                        dfs_lote.append(df_oficial)
+                        linhas_acumuladas += len(df_oficial)
+                        
+                    except Exception as e:
+                        st.error(f"Erro ao ler {arq['nome']}: {e}")
+                
+                # Salva a sobra
+                if dfs_lote:
+                    msg_status.info(f"Salvando última fatia (Parte {lote_atual}) no Drive...")
+                    ls, cam = salvar_fatia(dfs_lote, lote_atual)
+                    total_linhas_geradas += ls
+                    arquivos_salvos.append(cam)
+                        
+                msg_status.empty()
+                my_bar.empty()
+                st.success(f"✅ SUCESSO ABSOLUTO! {total_linhas_geradas:,} linhas processadas e particionadas em {len(arquivos_salvos)} arquivo(s) CSV no Drive.")
