@@ -18,7 +18,7 @@ warnings.filterwarnings('ignore')
 # ==========================================
 # 1. CONFIGURAÇÕES VISUAIS DO SITE 
 # ==========================================
-st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="📦", layout="wide", initial_sidebar_state="collapsed")
+st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="📦", layout="wide", initial_sidebar_state="expanded")
 
 estilo_animado = """
 <style>
@@ -41,7 +41,9 @@ estilo_animado = """
         padding: 15px;
         border-radius: 10px;
     }
-    /* Estilo para as abas do menu superior */
+    section[data-testid="stSidebar"] {
+        background-color: #FFFFFF !important;
+    }
     div[data-testid="stTabs"] button {
         font-size: 18px !important;
         font-weight: bold !important;
@@ -117,6 +119,7 @@ def download_bulletproof(drive_service, file_id):
 
 def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     arquivos_encontrados = []
+    
     query_arq = f"'{id_pasta_mae}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false"
     try:
         arqs_raiz = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
@@ -137,14 +140,12 @@ def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
     
-    # Lendo abas da Malha 3P com rebobinamento
     xls_3p = pd.ExcelFile(fh_3p)
     aba_alvo = next((aba for aba in xls_3p.sheet_names if 'TABELA' in aba.upper() or '3P' in aba.upper() or 'ABRANG' in aba.upper()), xls_3p.sheet_names[0])
     fh_3p.seek(0)
     df_3p = pd.read_excel(fh_3p, sheet_name=aba_alvo)
     df_3p.columns = [str(c).strip().upper() for c in df_3p.columns]
     
-    # 🎯 BLINDAGEM DA ABA "CEPS COLETA" (try/except e seek(0))
     df_coleta = pd.DataFrame()
     try:
         aba_col = next((a for a in xls_3p.sheet_names if 'CEPS COLETA' in a.upper()), None)
@@ -153,10 +154,8 @@ def carregar_bases_referencia():
             df_coleta = pd.read_excel(fh_3p, sheet_name=aba_col)
             df_coleta.columns = [str(c).strip().upper() for c in df_coleta.columns]
     except Exception as e:
-        print(f"Aviso interno: Não foi possível ler a aba de CEPS COLETA. Motivo: {e}")
-        pass
+        print(f"Aviso: {e}")
         
-    # Filiais
     planilha = gc.open_by_key(ID_LISTA_FILIAIS)
     try:
         linhas = planilha.worksheet("DE-PARA").get_all_values()
@@ -298,10 +297,15 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
 # ==========================================
 # 5. HEADER (TOPO DA TELA)
-# ==========================================col_logo, col_title = st.columns()
+# ==========================================
+# 🎯 CORREÇÃO CRÍTICA AQUI: Proporção das colunas [1 para o logo, 5 para o título]col_logo, col_title = st.columns()
+
 with col_logo:
-    if os.path.exists("logo.png"): st.image("logo.png", width=80)
-    else: st.markdown("📦")
+    if os.path.exists("logo.png"): 
+        st.image("logo.png", width=80)
+    else: 
+        st.markdown("📦")
+
 with col_title:
     st.title("Painel Central - Inteligência Logística")
 
@@ -336,7 +340,7 @@ with tab_gerador:
     try:
         df_3p, df_coleta, df_depara = carregar_bases_referencia()
     except Exception as e:
-        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. Clique em 'Clear Cache' nos 3 pontinhos. ({e})")
+        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. ({e})")
         
     lista_cds = ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"]
     
@@ -424,7 +428,8 @@ with tab_gerador:
 # MÓDULO 8: AUDITORIA DO DRIVE
 # ----------------------------------------
 with tab_auditoria:
-    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado.")
+    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado/renomeado.")
+    
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo = st.selectbox("Mês Exigido no Título do Arquivo:", meses_pt, index=10)
     pasta_alvo_ui = st.text_input("ID da Pasta a ser varrida:", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG') 
@@ -454,12 +459,13 @@ with tab_auditoria:
 # MÓDULO 9: SUPER CONSOLIDADOR
 # ----------------------------------------
 with tab_consolidado:
-    st.write("Varre qualquer pasta, lê abas 'Abrangência', alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
+    st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo_cons = st.selectbox("Filtrar por Arquivos do Mês:", meses_filtro, index=0)
+    
     pasta_origem_ui = st.text_input("ID da Pasta de Origem (Onde estão os arquivos):", value='1ypdl4SXSMyiCLQCoiWxob0pzO-00_y40')
-    pasta_saida_ui = st.text_input("ID da Pasta de Destino (Onde salvar Consolidado):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
+    pasta_saida_ui = st.text_input("ID da Pasta de Destino (Onde salvar o Consolidado):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
     
     if st.button("🚀 Gerar Super Arquivo (CSV)", type="primary"):
         progress_container = st.empty()
