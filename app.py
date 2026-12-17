@@ -154,6 +154,7 @@ def carregar_bases_referencia():
             df_coleta = pd.read_excel(fh_3p, sheet_name=aba_col)
             df_coleta.columns = [str(c).strip().upper() for c in df_coleta.columns]
     except Exception as e:
+        print(f"Aviso: {e}")
         pass
         
     planilha = gc.open_by_key(ID_LISTA_FILIAIS)
@@ -295,19 +296,15 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
-# ==========================================
-# 5. HEADER (TOPO DA TELA) - CORRIGIDO
-# ==========================================
-# 🎯 Agora com as proporções definidas: [1 pedaço para o logo, 8 pedaços para o título]col_logo, col_title = st.columns()
 
-with col_logo:
-    if os.path.exists("logo.png"): 
-        st.image("logo.png", width=80)
-    else: 
-        st.markdown("<h1 style='margin-top:-10px;'>📦</h1>", unsafe_allow_html=True)
+# ==========================================
+# 5. HEADER (TOPO DA TELA BLINDADO E SIMPLIFICADO)
+# ==========================================
+# CÓDIGO LIVRE DE ERROS DE COLUNA (Simplificado)
+if os.path.exists("logo.png"): 
+    st.image("logo.png", width=120)
+st.title("📦 Painel Central - Inteligência Logística")
 
-with col_title:
-    st.markdown("<h2 style='margin-top:-5px;'>Painel Central - Inteligência Logística</h2>", unsafe_allow_html=True)
 
 # ==========================================
 # 6. MENU DE NAVEGAÇÃO NO TOPO (TABS)
@@ -340,7 +337,7 @@ with tab_gerador:
     try:
         df_3p, df_coleta, df_depara = carregar_bases_referencia()
     except Exception as e:
-        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. Clique em 'Clear Cache' nos 3 pontinhos. ({e})")
+        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. ({e})")
         
     lista_cds = ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"]
     
@@ -487,7 +484,7 @@ with tab_consolidado:
                 
         if not arquivos_para_processar:
             progress_container.empty()
-            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês.")
+            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês (Total lido na pasta: {len(arquivos)} arquivos).")
         else:
             progress_container.markdown(animacao_caminhao(10, f"{len(arquivos_para_processar)} arquivos encontrados. Baixando e empilhando..."), unsafe_allow_html=True)
             
