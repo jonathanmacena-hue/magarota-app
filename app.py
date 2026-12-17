@@ -100,17 +100,30 @@ def download_bulletproof(drive_service, file_id):
         fh.seek(0)
         return fh
 
-def listar_arquivos_drive(drive_service, id_pasta_mae):
-    query_pastas = f"'{id_pasta_mae}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
-    pastas = drive_service.files().list(q=query_pastas, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
-    todos_arquivos = []
-    for p in pastas:
-        if 'HISTORICO' in p['name'].upper() or 'EXCLUSAO' in p['name'].upper(): continue
-        query_arq = f"'{p['id']}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false"
+def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
+    """Navega pelo Drive via API de forma Recursiva (Procura em todas as subpastas e na raiz)"""
+    arquivos_encontrados = []
+    
+    # 1. Pega os arquivos soltos nesta pasta
+    query_arq = f"'{id_pasta_mae}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false"
+    try:
         arqs = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
         for a in arqs:
-            todos_arquivos.append({'pasta': p['name'], 'id': a['id'], 'nome': a['name']})
-    return todos_arquivos
+            arquivos_encontrados.append({'pasta': nome_pasta_atual, 'id': a['id'], 'nome': a['name']})
+    except: pass
+        
+    # 2. Pega as subpastas e entra nelas (Efeito Raio-X)
+    query_pastas = f"'{id_pasta_mae}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
+    try:
+        pastas = drive_service.files().list(q=query_pastas, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
+        for p in pastas:
+            if 'HISTORICO' in p['name'].upper() or 'EXCLUSAO' in p['name'].upper():
+                continue
+            # Chama a função de novo para mergulhar na subpasta
+            arquivos_encontrados.extend(listar_arquivos_drive(drive_service, p['id'], p['name']))
+    except: pass
+        
+    return arquivos_encontrados
 
 # ==========================================
 # 4. FUNÇÕES DE NEGÓCIO (SANEAMENTO E DE-PARA)
@@ -157,7 +170,7 @@ if modulo_selecionado == "🏠 Tela Inicial":
 
 elif modulo_selecionado == "📦 1. Gerador de Propostas":
     st.title("📦 Gerador de Propostas (Em Manutenção)")
-    st.info("Acesse a ferramenta pelo menu lateral na versão completa.")
+    st.info("Para testar esta ferramenta, acesse o painel pelo menu principal.")
 
 elif modulo_selecionado == "🔍 2. Auditoria do Drive":
     st.title("🔍 Auditoria de Nomes do Drive")
@@ -181,14 +194,15 @@ elif modulo_selecionado == "🔍 2. Auditoria do Drive":
                 st.warning(f"⚠️ {len(irregulares)} arquivos estão com o nome desatualizado.")
                 st.dataframe(pd.DataFrame(irregulares))
             else:
-                st.success(f"✅ SUCESSO ABSOLUTO! A auditoria passou em todos os arquivos da pasta!")
+                st.success(f"✅ SUCESSO ABSOLUTO! A auditoria passou em todos os {len(arquivos)} arquivos oficiais.")
 
 elif modulo_selecionado == "📊 3. Super Consolidador":
     st.title("📊 Super Consolidador & Dashboard")
     st.write("Gera o CSV unificado de Big Data e apresenta o Raio-X da Malha (Mapas e Gráficos).")
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
-    mes_alvo = st.selectbox("Filtrar por Mês:", meses_filtro, index=11)
+    # 🎯 DICA: Use "(Todos)" para forçar ele a ler a pasta inteira!
+    mes_alvo = st.selectbox("Filtrar por Mês:", meses_filtro, index=0) 
     
     if st.button("🚀 Gerar Consolidado & Dashboard", type="primary"):
         msg_status = st.info("Buscando arquivos no Drive...")
@@ -204,7 +218,7 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                 arquivos_para_processar.append(arq)
                 
         if not arquivos_para_processar:
-            msg_status.warning("⚠️ Nenhum arquivo encontrado para este mês.")
+            msg_status.warning(f"⚠️ Nenhum arquivo encontrado no Drive (Total lido: {len(arquivos)} arquivos). Verifique se o Mês selecionado confere com o nome dos arquivos.")
         else:
             msg_status.info(f"📦 {len(arquivos_para_processar)} arquivos encontrados. Baixando e empilhando... (Isso vai levar alguns minutos)")
             
@@ -329,9 +343,9 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                 
                 # Três cartões de indicadores (KPIs)
                 c1, c2, c3 = st.columns(3)
-                c1.metric("📌 Total de Clientes Analisados", f"{len(dash_clientes)}")
+                c1.metric("📌 Total de Arquivos", f"{len(dash_clientes)}")
                 c2.metric("📦 Volume de Faixas (CEPs)", f"{total_faixas:,}".replace(',','.'))
-                c3.metric("⏱️ Prazo Médio (SLA Nacional)", f"{prazo_medio_nacional:.1f} dias")
+                c3.metric("⏱️ Prazo Médio (SLA)", f"{prazo_medio_nacional:.1f} dias")
                 
                 st.markdown("<br>", unsafe_allow_html=True)
                 
@@ -341,13 +355,10 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                 with col_mapa:
                     st.markdown("#### 🗺️ Densidade de Cobertura por Estado")
                     st.markdown("O tamanho das bolhas indica o volume de faixas atendidas em cada região.")
-                    # Cria as colunas de GPS para o Streamlit desenhar o mapa
                     df_dash['latitude'] = df_dash['ESTADO'].map(lambda x: COORD_ESTADOS.get(x, [None, None])[0])
                     df_dash['longitude'] = df_dash['ESTADO'].map(lambda x: COORD_ESTADOS.get(x, [None, None]))
-                    
                     df_mapa = df_dash.dropna(subset=['latitude', 'longitude']).copy()
                     
-                    # Ajuste do tamanho das bolhas proporcionalmente ao total
                     if not df_mapa.empty:
                         df_mapa['size'] = (df_mapa['faixas'] / df_mapa['faixas'].max()) * 15000
                         st.map(df_mapa, size='size', color='#0080FF', zoom=3)
