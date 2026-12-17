@@ -90,7 +90,7 @@ PALAVRAS_IGNORAR = ['INTELIPOST', 'BRUDAM', 'ALLPOSTAL', 'SHIPPIFY', 'VTEX', 'SA
 COLUNAS_LIXO = ['PRAZO TOTAL HBHZ', 'PRAZO TOTAL JDF', 'PRAZO TOTAL VSA', 'CEPINI', 'UF', 'UNIDADE ENTREGADORA', 'INTERIORIZACAO', 'CLASSIFICACAO DO RISCO', 'DESCRICAO', 'REGIAO TARIFARIA', 'PRAZO ENTREGA', 'PRAZO COLETA', 'PRAZO DEVOLUCAO', 'PRAZO ENTREGA ULT. MILHA', 'AREA DE RISCO?', 'RISCO EXCEPCIONAL?', 'UNIDADE FATURAMENTO', 'UNIDADE DEVOLUCAO']
 
 # ==========================================
-# 3. AUTENTICAÇÃO E FUNÇÕES BLINDADAS
+# 3. AUTENTICAÇÃO E FUNÇÕES BLINDADAS DO DRIVE
 # ==========================================
 @st.cache_resource
 def autenticar_robo():
@@ -119,6 +119,7 @@ def download_bulletproof(drive_service, file_id):
 
 def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     arquivos_encontrados = []
+    
     query_arq = f"'{id_pasta_mae}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false"
     try:
         arqs_raiz = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
@@ -298,7 +299,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 # ==========================================
 # 5. HEADER (TOPO DA TELA)
 # ==========================================
-# 🎯 CORREÇÃO CRÍTICA AQUI: Adicionado os números exatos para o layout ficar perfeito.col_logo, col_title = st.columns()
+# 🎯 CORREÇÃO CRÍTICA AQUI: Proporções exatas passadas dentro da funçãocol_logo, col_title = st.columns()
 
 with col_logo:
     if os.path.exists("logo.png"): 
