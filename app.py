@@ -18,7 +18,7 @@ warnings.filterwarnings('ignore')
 # ==========================================
 # 1. CONFIGURAÇÕES VISUAIS DO SITE 
 # ==========================================
-st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="📦", layout="wide", initial_sidebar_state="expanded")
+st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="📦", layout="wide", initial_sidebar_state="collapsed")
 
 estilo_animado = """
 <style>
@@ -41,9 +41,7 @@ estilo_animado = """
         padding: 15px;
         border-radius: 10px;
     }
-    section[data-testid="stSidebar"] {
-        background-color: #FFFFFF !important;
-    }
+    /* Estilo para as abas do menu superior */
     div[data-testid="stTabs"] button {
         font-size: 18px !important;
         font-weight: bold !important;
@@ -155,6 +153,7 @@ def carregar_bases_referencia():
             df_coleta.columns = [str(c).strip().upper() for c in df_coleta.columns]
     except Exception as e:
         print(f"Aviso: {e}")
+        pass
         
     planilha = gc.open_by_key(ID_LISTA_FILIAIS)
     try:
@@ -298,16 +297,16 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 # ==========================================
 # 5. HEADER (TOPO DA TELA)
 # ==========================================
-# 🎯 CORREÇÃO CRÍTICA AQUI: Proporção das colunas [1 para o logo, 5 para o título]col_logo, col_title = st.columns()
+# 🎯 CORREÇÃO AQUI: Passando as proporções corretas da coluna [1 para o Logo, 15 para o Título]col_logo, col_title = st.columns()
 
 with col_logo:
     if os.path.exists("logo.png"): 
         st.image("logo.png", width=80)
     else: 
-        st.markdown("📦")
+        st.markdown("<h1 style='margin-top:-10px;'>📦</h1>", unsafe_allow_html=True)
 
 with col_title:
-    st.title("Painel Central - Inteligência Logística")
+    st.markdown("<h2 style='margin-top:-5px;'>Painel Central - Inteligência Logística</h2>", unsafe_allow_html=True)
 
 # ==========================================
 # 6. MENU DE NAVEGAÇÃO NO TOPO (TABS)
@@ -340,7 +339,7 @@ with tab_gerador:
     try:
         df_3p, df_coleta, df_depara = carregar_bases_referencia()
     except Exception as e:
-        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. ({e})")
+        st.warning(f"Aviso: Ocorreu um problema no carregamento inicial. Clique em 'Clear Cache' nos 3 pontinhos. ({e})")
         
     lista_cds = ["300", "490", "590", "1100", "1500", "2500", "2900", "5350", "991", "996"]
     
@@ -428,8 +427,7 @@ with tab_gerador:
 # MÓDULO 8: AUDITORIA DO DRIVE
 # ----------------------------------------
 with tab_auditoria:
-    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado/renomeado.")
-    
+    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado.")
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo = st.selectbox("Mês Exigido no Título do Arquivo:", meses_pt, index=10)
     pasta_alvo_ui = st.text_input("ID da Pasta a ser varrida:", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG') 
@@ -446,7 +444,6 @@ with tab_auditoria:
                     if any(p in nome_arq for p in PALAVRAS_IGNORAR): continue
                     if mes_alvo.upper() not in nome_arq:
                         irregulares.append({'Pasta / Cliente': arq['pasta'], 'Arquivo Irregular': arq['nome']})
-                
                 if irregulares:
                     st.warning(f"⚠️ {len(irregulares)} arquivos estão com o nome desatualizado.")
                     st.dataframe(pd.DataFrame(irregulares))
@@ -463,9 +460,8 @@ with tab_consolidado:
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo_cons = st.selectbox("Filtrar por Arquivos do Mês:", meses_filtro, index=0)
-    
     pasta_origem_ui = st.text_input("ID da Pasta de Origem (Onde estão os arquivos):", value='1ypdl4SXSMyiCLQCoiWxob0pzO-00_y40')
-    pasta_saida_ui = st.text_input("ID da Pasta de Destino (Onde salvar o Consolidado):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
+    pasta_saida_ui = st.text_input("ID da Pasta de Destino (Onde salvar Consolidado):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
     
     if st.button("🚀 Gerar Super Arquivo (CSV)", type="primary"):
         progress_container = st.empty()
