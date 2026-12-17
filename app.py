@@ -22,6 +22,9 @@ st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="
 
 estilo_animado = """
 <style>
+    /* Esconde a barra lateral (já que vamos usar menu superior) */
+    [data-testid="collapsedControl"] { display: none; }
+    
     .stApp {
         background: linear-gradient(-45deg, #0080FF, #87CEFA, #F0F2F6, #FFFFFF);
         background-size: 400% 400%;
@@ -49,11 +52,16 @@ estilo_animado = """
 """
 st.markdown(estilo_animado, unsafe_allow_html=True)
 
-def animacao_caminhao(percentual, texto):
+# 🚚 Componente Visual: Caminhão de Progresso Centralizado e Dinâmico
+def animacao_caminhao(percentual, texto, tamanho="normal"):
+    altura = "35px" if tamanho == "normal" else "20px"
+    tam_fonte = "24px" if tamanho == "normal" else "16px"
+    largura_caixa = "100%" if tamanho == "normal" else "60%"
+    
     return f"""
-    <div style="width: 100%; background-color: #e0e0e0; border-radius: 10px; margin-bottom: 10px; overflow: hidden; box-shadow: inset 0 1px 3px rgba(0,0,0,0.2);">
-      <div style="width: {percentual}%; background-color: #0080FF; height: 35px; border-radius: 10px; text-align: right; transition: width 0.5s ease-in-out; display: flex; align-items: center; justify-content: flex-end; padding-right: 10px;">
-         <span style="font-size: 24px; filter: drop-shadow(2px 2px 2px rgba(0,0,0,0.3));">🚚</span>
+    <div style="width: {largura_caixa}; margin: 0 auto; background-color: #e0e0e0; border-radius: 10px; margin-bottom: 10px; margin-top: 15px; overflow: hidden; box-shadow: inset 0 1px 3px rgba(0,0,0,0.2);">
+      <div style="width: {percentual}%; background-color: #0080FF; height: {altura}; border-radius: 10px; text-align: right; transition: width 0.5s ease-in-out; display: flex; align-items: center; justify-content: flex-end; padding-right: 10px;">
+         <span style="font-size: {tam_fonte}; filter: drop-shadow(2px 2px 2px rgba(0,0,0,0.3));">🚚</span>
       </div>
     </div>
     <p style="text-align: center; color: #333; font-weight: bold; margin-top: -5px;">{texto} ({int(percentual)}%)</p>
@@ -116,11 +124,10 @@ def download_bulletproof(drive_service, file_id):
 
 def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     arquivos_encontrados = []
-    
     query_arq = f"'{id_pasta_mae}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false"
     try:
         arqs_raiz = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
-        for a in arqs_raiz: arquivos_encontrados.append({'pasta': nome_pasta_atual, 'id': a['id'], 'nome': a['name']})
+        for a in arqs_raiz: arquivos_encontrados.append({'pasta': 'Raiz', 'id': a['id'], 'nome': a['name']})
     except: pass
 
     query_pastas = f"'{id_pasta_mae}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
@@ -132,7 +139,6 @@ def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     except: pass
     return arquivos_encontrados
 
-# Cache de 24 horas (86400 segundos) para velocidade máxima
 @st.cache_data(ttl=86400, show_spinner="Baixando Malha 3P e Filiais... (Pode levar 1 minuto no 1º acesso do dia)") 
 def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
@@ -165,8 +171,7 @@ def carregar_bases_referencia():
 def formatar_cep(cep_bruto):
     if pd.isna(cep_bruto): return ""
     cep_str = str(cep_bruto).replace('.0', '').strip()
-    cep_str = ''.join(filter(str.isdigit, cep_str)).zfill(8)
-    return f"{cep_str[:5]}-{cep_str[5:]}"
+    return ''.join(filter(str.isdigit, cep_str)).zfill(8)[:5] + "-" + ''.join(filter(str.isdigit, cep_str)).zfill(8)[5:]
 
 def normalizar_colunas_depara(nome_coluna):
     if pd.isna(nome_coluna): return "UNNAMED"
@@ -290,12 +295,14 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
 # ==========================================
-# 5. MENU LATERAL (SIDEBAR)
-# ==========================================
+# 5. MENU LATERAL (SIDEBAR) E TOPO
+# ==========================================col_logo, col_title = st.columns()
+with col_logo:
+    if os.path.exists("logo.png"): st.image("logo.png", width=60)
+with col_title:
+    st.title("Painel Central - Inteligência Logística")
+
 with st.sidebar:
-    if os.path.exists("logo.png"): st.image("logo.png", use_container_width=True)
-    else: st.markdown("<h2 style='text-align: center; color: #0080FF;'>📦 Magarota Logística</h2>", unsafe_allow_html=True)
-        
     st.title("Menu Principal")
     modulo_selecionado = st.radio(
         "Selecione a Ferramenta:",
@@ -313,7 +320,6 @@ with st.sidebar:
 # 6. ROTEAMENTO DE PÁGINAS 
 # ==========================================
 if modulo_selecionado == "🏠 Tela Inicial":
-    st.title("🚚 Painel Central - Inteligência Logística")
     st.markdown("""
     Bem-vindo ao seu novo **Portal de Automações Logísticas!**
     
@@ -325,7 +331,6 @@ if modulo_selecionado == "🏠 Tela Inicial":
 # MÓDULO 1: GERADOR DE PROPOSTAS
 # ----------------------------------------
 elif modulo_selecionado == "📦 1. Gerador de Propostas":
-    st.title("📦 Gerador de Propostas")
     st.write("Crie novas tabelas de abrangência (Comercial e Sinclog) do zero baseadas na Malha 3P.")
     
     df_3p, df_coleta, df_depara = pd.DataFrame(), pd.DataFrame(), pd.DataFrame()
@@ -368,14 +373,14 @@ elif modulo_selecionado == "📦 1. Gerador de Propostas":
             regra_prazo_ui = st.selectbox("Regra de Prazo:", ["0 (Igual ao 3P)", "1 (+1 Dia)"])
             servico_ui = st.selectbox("Serviço Sinclog:", ["ENT_CONV", "SAME_DAY"])
             
-        if st.button("🚀 Gerar Tabelas (Salvar no Drive)", type="primary"):
+        if st.button("🚀 Gerar Tabelas", type="primary"):
             if not cliente_ui or not base_origem_ui: st.error("⚠️ Preencha Cliente e Base Origem!")
             else:
                 progress_container = st.empty()
-                progress_container.markdown(animacao_caminhao(50, "Acessando malha 3P e gerando arquivos..."), unsafe_allow_html=True)
+                progress_container.markdown(animacao_caminhao(50, "Acessando malha 3P e gerando arquivos...", "pequeno"), unsafe_allow_html=True)
                 try:
                     sucesso, msg = gerar_proposta(cliente_ui, cd_origem_ui, base_origem_ui, uf_origem_ui, cidade_origem_ui, hora_coleta_ui, regra_prazo_ui, servico_ui)
-                    progress_container.markdown(animacao_caminhao(100, "Concluído!"), unsafe_allow_html=True)
+                    progress_container.markdown(animacao_caminhao(100, "Concluído!", "pequeno"), unsafe_allow_html=True)
                     time.sleep(1)
                     progress_container.empty()
                     if sucesso: st.success(msg)
@@ -400,13 +405,14 @@ elif modulo_selecionado == "📦 1. Gerador de Propostas":
             st.dataframe(df_lote.head(5)) 
             if st.button("🚀 Processar Lote Completo"):
                 progress_container = st.empty()
+                progress_container.markdown(animacao_caminhao(5, "Iniciando processamento em lote. Aguarde...", "pequeno"), unsafe_allow_html=True)
                 sucessos = 0
                 total_linhas = len(df_lote)
                 for i, row in df_lote.iterrows():
                     cli = str(row.get('Cliente', ''))
                     if cli == 'nan' or not cli: continue
                     pct = ((i + 1) / total_linhas) * 100
-                    progress_container.markdown(animacao_caminhao(pct, f"Gerando {cli}..."), unsafe_allow_html=True)
+                    progress_container.markdown(animacao_caminhao(pct, f"Gerando {cli}...", "normal"), unsafe_allow_html=True)
                     cd_val = str(row.get('CD Origem', '')).replace('.0', '')
                     try:
                         suc, msg = gerar_proposta(cli, cd_val, str(row.get('Origem 3P', '')), str(row.get('UF Origem', '')), str(row.get('Cidade Origem', '')), str(row.get('Hora Coleta', '')), str(row.get('Regra', '0')), str(row.get('Servico Sinclog', 'ENT_CONV')))
@@ -420,8 +426,7 @@ elif modulo_selecionado == "📦 1. Gerador de Propostas":
 # MÓDULO 8: AUDITORIA DO DRIVE
 # ----------------------------------------
 elif modulo_selecionado == "🔍 2. Auditoria do Drive":
-    st.title("🔍 Auditoria de Nomes do Drive")
-    st.write("Varre pastas do Google Drive para checar se algum cliente não foi atualizado/renomeado.")
+    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado/renomeado.")
     
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo = st.selectbox("Mês Exigido no Título do Arquivo:", meses_pt, index=10)
@@ -454,7 +459,6 @@ elif modulo_selecionado == "🔍 2. Auditoria do Drive":
 # MÓDULO 9: SUPER CONSOLIDADOR
 # ----------------------------------------
 elif modulo_selecionado == "📊 3. Super Consolidador":
-    st.title("📊 Super Consolidador de Malhas")
     st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
@@ -465,7 +469,7 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
     
     if st.button("🚀 Gerar Super Arquivo (CSV)", type="primary"):
         progress_container = st.empty()
-        progress_container.markdown(animacao_caminhao(5, "Buscando arquivos no Drive..."), unsafe_allow_html=True)
+        progress_container.markdown(animacao_caminhao(5, "Buscando arquivos no Drive...", "pequeno"), unsafe_allow_html=True)
         drive_service, _ = autenticar_robo()
         
         try:
@@ -487,7 +491,7 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
             progress_container.empty()
             st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês (Total lido na pasta: {len(arquivos)} arquivos).")
         else:
-            progress_container.markdown(animacao_caminhao(10, f"{len(arquivos_para_processar)} arquivos encontrados. Baixando e empilhando..."), unsafe_allow_html=True)
+            progress_container.markdown(animacao_caminhao(10, f"{len(arquivos_para_processar)} arquivos encontrados. Baixando e empilhando...", "normal"), unsafe_allow_html=True)
             
             MAX_LINHAS_EXCEL = 950000
             lote_atual, linhas_acumuladas, total_linhas_geradas = 1, 0, 0
@@ -528,7 +532,7 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
 
             for i, arq in enumerate(arquivos_para_processar):
                 pct = 10 + (((i + 1) / total_arqs) * 80)
-                progress_container.markdown(animacao_caminhao(pct, f"Lendo: {arq['nome']}"), unsafe_allow_html=True)
+                progress_container.markdown(animacao_caminhao(pct, f"Lendo: {arq['nome']}", "normal"), unsafe_allow_html=True)
                 
                 try:
                     fh = download_bulletproof(drive_service, arq['id'])
@@ -568,7 +572,7 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                         dash_estado_stats.append(agg)
                     
                     if linhas_acumuladas + len(df_oficial) > MAX_LINHAS_EXCEL and linhas_acumuladas > 0:
-                        progress_container.markdown(animacao_caminhao(pct, f"Salvando Parte {lote_atual} no Drive..."), unsafe_allow_html=True)
+                        progress_container.markdown(animacao_caminhao(pct, f"Salvando Parte {lote_atual} no Drive...", "normal"), unsafe_allow_html=True)
                         ls, cam = salvar_fatia(dfs_lote, lote_atual)
                         total_linhas_geradas += ls
                         arquivos_salvos.append(cam)
@@ -583,7 +587,7 @@ elif modulo_selecionado == "📊 3. Super Consolidador":
                     st.error(f"Erro ao ler {arq['nome']}: {e}")
             
             if dfs_lote:
-                progress_container.markdown(animacao_caminhao(95, f"Salvando última fatia no Drive..."), unsafe_allow_html=True)
+                progress_container.markdown(animacao_caminhao(95, f"Salvando última fatia no Drive...", "normal"), unsafe_allow_html=True)
                 ls, cam = salvar_fatia(dfs_lote, lote_atual)
                 total_linhas_geradas += ls
                 arquivos_salvos.append(cam)
