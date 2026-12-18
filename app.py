@@ -22,7 +22,9 @@ st.set_page_config(page_title="Magarota | Inteligência Logística", page_icon="
 
 estilo_animado = """
 <style>
+    /* Esconde a barra lateral (já que vamos usar menu superior) */
     [data-testid="collapsedControl"] { display: none; }
+    
     .stApp {
         background: linear-gradient(-45deg, #0080FF, #87CEFA, #F0F2F6, #FFFFFF);
         background-size: 400% 400%;
@@ -119,6 +121,7 @@ def download_bulletproof(drive_service, file_id):
 
 def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     arquivos_encontrados = []
+    
     query_arq = f"'{id_pasta_mae}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false"
     try:
         arqs_raiz = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
@@ -134,7 +137,7 @@ def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     except: pass
     return arquivos_encontrados
 
-@st.cache_data(ttl=86400, show_spinner=False) 
+@st.cache_data(ttl=86400, show_spinner="Baixando Malha 3P e Filiais... (Pode levar 1 minuto no 1º acesso do dia)") 
 def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
@@ -308,11 +311,11 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
 # ==========================================
-# 5. AGENT MAGAROTA (CHATBOT NO MENU LATERAL COM FALLBACK)
+# 5. AGENT MAGAROTA (CHATBOT NO MENU LATERAL)
 # ==========================================
 with st.sidebar:
     st.markdown("<h3 style='text-align: center; color: #0080FF;'>🤖 Suporte Magarota</h3>", unsafe_allow_html=True)
-    st.info("Utilize este espaço para tirar dúvidas com a Inteligência Artificial sobre a operação logística.")
+    st.info("Utilize este espaço para tirar dúvidas com a Inteligência Artificial sobre a operação logística ou sobre o painel.")
     
     if "messages" not in st.session_state:
         st.session_state.messages = [{"role": "assistant", "content": "Olá, Jonathan! Sou o Agent Magarota. Como posso te ajudar hoje?"}]
@@ -331,19 +334,19 @@ with st.sidebar:
                 import google.generativeai as genai
                 chave_gemini = st.secrets.get("GEMINI_API_KEY", "")
                 if not chave_gemini:
-                    st.warning("⚠️ Adicione a chave `GEMINI_API_KEY` nos Secrets do site.")
+                    st.warning("⚠️ Adicione a chave `GEMINI_API_KEY` nos Secrets do site para o Assistente funcionar.")
                 else:
                     genai.configure(api_key=chave_gemini)
                     history = [{"role": m["role"] if m["role"] == "user" else "model", "parts": [m["content"]]} for m in st.session_state.messages[:-1]]
                     
-                    # 🎯 BLINDAGEM DO MODELO IA: Tenta o mais atual, se falhar vai pro estável
+                    # 🎯 CORREÇÃO DO NOME DO MODELO (Para a versão 1.5 mais recente e estável)
                     try:
-                        model = genai.GenerativeModel('gemini-1.5-flash-latest', system_instruction="Você é o Agent Magarota, assistente de logística da Magazine Luiza. Ajude o usuário de forma amigável e objetiva.")
+                        model = genai.GenerativeModel('gemini-1.5-flash', system_instruction="Você é o Agent Magarota, assistente de logística da Magazine Luiza. Ajude o usuário de forma amigável e objetiva.")
                         chat = model.start_chat(history=history)
                         response = chat.send_message(prompt)
                     except:
-                        # Fallback se der erro 404
-                        model = genai.GenerativeModel('gemini-pro')
+                        # Se der qualquer erro na flash, joga pra pro
+                        model = genai.GenerativeModel('gemini-1.5-pro')
                         chat = model.start_chat(history=history)
                         response = chat.send_message(f"Responda como Agent Magarota, de logística. A dúvida é: {prompt}")
                         
@@ -353,7 +356,7 @@ with st.sidebar:
                 st.error(f"Erro de Conexão com a IA: {e}")
 
 # ==========================================
-# 6. HEADER (TOPO DA TELA BLINDADO COM HTML PURO)
+# 6. HEADER E MENU DE NAVEGAÇÃO NO TOPO
 # ==========================================
 st.markdown("""
 <div style='display: flex; align-items: center;'>
@@ -363,9 +366,6 @@ st.markdown("""
 <br>
 """, unsafe_allow_html=True)
 
-# ==========================================
-# 7. MENU DE NAVEGAÇÃO NO TOPO (TABS PRINCIPAIS)
-# ==========================================
 tab_inicio, tab_gerador, tab_auditoria, tab_consolidado = st.tabs([
     "🏠 Tela Inicial", 
     "📦 1. Gerador de Propostas", 
@@ -496,7 +496,8 @@ with tab_gerador:
 # MÓDULO 8: AUDITORIA DO DRIVE
 # ----------------------------------------
 with tab_auditoria:
-    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado.")
+    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado/renomeado.")
+    
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo = st.selectbox("Mês Exigido no Título do Arquivo:", meses_pt, index=10)
     pasta_alvo_ui = st.text_input("ID da Pasta a ser varrida:", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG') 
