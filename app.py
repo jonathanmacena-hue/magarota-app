@@ -311,7 +311,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
 # ==========================================
-# 5. AGENT MAGAROTA (CHATBOT NO MENU LATERAL) - CAÇADOR DINÂMICO DE MODELOS IA
+# 5. AGENT MAGAROTA (CHATBOT NO MENU LATERAL)
 # ==========================================
 with st.sidebar:
     st.markdown("<h3 style='text-align: center; color: #0080FF;'>🤖 Suporte Magarota</h3>", unsafe_allow_html=True)
@@ -337,33 +337,33 @@ with st.sidebar:
                     st.warning("⚠️ Adicione a chave `GEMINI_API_KEY` nos Secrets do site.")
                 else:
                     genai.configure(api_key=chave_gemini)
-                    
-                    # 🎯 CAÇADOR DE MODELOS: Lê a sua chave e acha um modelo válido automaticamente!
-                    modelo_valido = None
-                    try:
-                        for m in genai.list_models():
-                            if 'generateContent' in m.supported_generation_methods:
-                                modelo_valido = m.name
-                                if 'flash' in m.name.lower(): # Preferência pro mais rápido
-                                    break
-                    except Exception:
-                        pass
-                        
-                    if not modelo_valido:
-                        modelo_valido = 'models/gemini-1.5-flash' # Último fallback
-                        
-                    model = genai.GenerativeModel(modelo_valido, system_instruction="Você é o Agent Magarota, assistente de logística da Magazine Luiza. Ajude o usuário de forma amigável e objetiva.")
                     history = [{"role": m["role"] if m["role"] == "user" else "model", "parts": [m["content"]]} for m in st.session_state.messages[:-1]]
-                    chat = model.start_chat(history=history)
-                    response = chat.send_message(prompt)
                     
-                    st.markdown(response.text)
-                    st.session_state.messages.append({"role": "assistant", "content": response.text})
+                    # 🎯 CAÇADOR DE MODELOS ATUALIZADO (BLINDADO CONTRA PREVIEWS E VERSÕES ANTIGAS)
+                    modelos_tentativa = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-pro']
+                    resposta_ia = None
+                    
+                    for nome in modelos_tentativa:
+                        try:
+                            model = genai.GenerativeModel(nome, system_instruction="Você é o Agent Magarota, assistente de logística da Magazine Luiza. Ajude o usuário de forma amigável e objetiva.")
+                            chat = model.start_chat(history=history)
+                            response = chat.send_message(prompt)
+                            resposta_ia = response.text
+                            break # Achou o modelo certo! Sai do loop.
+                        except Exception:
+                            continue # Deu erro nesse modelo? Pula pro próximo!
+                            
+                    if resposta_ia:
+                        st.markdown(resposta_ia)
+                        st.session_state.messages.append({"role": "assistant", "content": resposta_ia})
+                    else:
+                        st.error("Erro: O servidor do Google está passando por atualizações e não encontrou um modelo de chat compatível neste exato minuto.")
+                        
             except Exception as e:
                 st.error(f"Erro de Conexão com a IA: {e}")
 
 # ==========================================
-# 6. HEADER E MENU DE NAVEGAÇÃO NO TOPO
+# 6. HEADER (TOPO DA TELA)
 # ==========================================
 st.markdown("""
 <div style='display: flex; align-items: center;'>
@@ -503,8 +503,7 @@ with tab_gerador:
 # MÓDULO 8: AUDITORIA DO DRIVE
 # ----------------------------------------
 with tab_auditoria:
-    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado/renomeado.")
-    
+    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado.")
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo = st.selectbox("Mês Exigido no Título do Arquivo:", meses_pt, index=10)
     pasta_alvo_ui = st.text_input("ID da Pasta a ser varrida:", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG') 
@@ -537,7 +536,6 @@ with tab_consolidado:
     
     meses_filtro = ['(Todos)'] + ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo_cons = st.selectbox("Filtrar por Arquivos do Mês:", meses_filtro, index=0)
-    
     pasta_origem_ui = st.text_input("ID da Pasta de Origem (Onde estão os arquivos):", value='1ypdl4SXSMyiCLQCoiWxob0pzO-00_y40')
     pasta_saida_ui = st.text_input("ID da Pasta de Destino (Onde salvar Consolidado):", value='15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI')
     
