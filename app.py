@@ -311,7 +311,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
 # ==========================================
-# 5. AGENT MAGAROTA (CHATBOT NO MENU LATERAL COM FALLBACK CEGO)
+# 5. AGENT MAGAROTA (CHATBOT NO MENU LATERAL)
 # ==========================================
 with st.sidebar:
     st.markdown("<h3 style='text-align: center; color: #0080FF;'>🤖 Suporte Magarota</h3>", unsafe_allow_html=True)
@@ -339,20 +339,35 @@ with st.sidebar:
                     genai.configure(api_key=chave_gemini)
                     history = [{"role": m["role"] if m["role"] == "user" else "model", "parts": [m["content"]]} for m in st.session_state.messages[:-1]]
                     
-                    # 🎯 TENTA O MODELO MAIS ESTÁVEL E ATUAL: 1.5-flash
+                    # 🎯 A SOLUÇÃO NA CAUSA RAIZ: O Cão Farejador Inteligente
+                    modelo_escolhido = None
                     try:
-                        model = genai.GenerativeModel('gemini-1.5-flash')
-                        chat = model.start_chat(history=history)
-                        # Instrução de sistema injetada de forma invisível no prompt (livre de bugs da biblioteca)
-                        prompt_injetado = f"Comporte-se como o Agent Magarota, assistente de logística do Magazine Luiza. Responda essa dúvida de forma clara: {prompt}"
-                        response = chat.send_message(prompt_injetado)
-                        st.markdown(response.text)
-                        st.session_state.messages.append({"role": "assistant", "content": response.text})
-                    except Exception as erro_ia:
-                        st.error(f"Erro detalhado da IA: {erro_ia}")
+                        for m in genai.list_models():
+                            if 'generateContent' in m.supported_generation_methods:
+                                nome = m.name.lower()
+                                # Foge de modelos de áudio, imagem ou instáveis
+                                if 'tts' not in nome and 'vision' not in nome and 'embedding' not in nome:
+                                    modelo_escolhido = m.name
+                                    # Pega o primeiro flash que não for preview
+                                    if 'flash' in nome and 'preview' not in nome and 'exp' not in nome:
+                                        break
+                    except Exception:
+                        pass
                         
-            except Exception as e:
-                st.error(f"Erro no módulo de IA: {e}")
+                    if not modelo_escolhido:
+                        modelo_escolhido = "gemini-pro"
+                        
+                    model = genai.GenerativeModel(modelo_escolhido)
+                    chat = model.start_chat(history=history)
+                    
+                    # Injeção segura do prompt de sistema (sem causar bug na API)
+                    prompt_injetado = f"Comporte-se como Agent Magarota, assistente de logística da Magazine Luiza. Responda de forma direta e amigável: {prompt}"
+                    response = chat.send_message(prompt_injetado)
+                    
+                    st.markdown(response.text)
+                    st.session_state.messages.append({"role": "assistant", "content": response.text})
+            except Exception as erro_ia:
+                st.error(f"Erro detalhado da IA: {erro_ia}")
 
 # ==========================================
 # 6. HEADER E MENU DE NAVEGAÇÃO NO TOPO
@@ -382,7 +397,7 @@ with tab_inicio:
     A inteligência dos notebooks foi movida integralmente para este portal em nuvem para garantir uma operação contínua, rápida e imune a erros locais.
     Utilize as abas acima para navegar entre as ferramentas.
     
-    👉 **Precisa de ajuda?** Abra o menu lateral clicando na setinha `( > )` no canto superior esquerdo para falar com a nossa Inteligência Artificial!
+    👉 **Precisa de ajuda?** Clique na setinha superior esquerda `( > )` para falar com a nossa Inteligência Artificial!
     """)
 
 # ----------------------------------------
@@ -443,7 +458,7 @@ with tab_gerador:
             regra_prazo_ui = st.selectbox("Regra de Prazo:", ["0 (Igual ao 3P)", "1 (+1 Dia)"])
             servico_ui = st.selectbox("Serviço Sinclog:", ["ENT_CONV", "SAME_DAY"])
             
-        if st.button("🚀 Gerar Tabelas (Salvar no Drive)", type="primary"):
+        if st.button("🚀 Gerar Tabelas", type="primary"):
             if not cliente_ui or not base_origem_ui: st.error("⚠️ Preencha Cliente e Base Origem!")
             else:
                 progress_container = st.empty()
@@ -495,7 +510,8 @@ with tab_gerador:
 # MÓDULO 8: AUDITORIA DO DRIVE
 # ----------------------------------------
 with tab_auditoria:
-    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado.")
+    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado/renomeado.")
+    
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo = st.selectbox("Mês Exigido no Título do Arquivo:", meses_pt, index=10)
     pasta_alvo_ui = st.text_input("ID da Pasta a ser varrida:", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG') 
@@ -521,7 +537,7 @@ with tab_auditoria:
                 st.error(f"Erro ao acessar a pasta. Verifique o ID e as permissões. ({e})")
 
 # ----------------------------------------
-# MÓDULO 9: SUPER CONSOLIDADOR
+# MÓDULO 9: SUPER CONSOLIDADOR E DASHBOARD
 # ----------------------------------------
 with tab_consolidado:
     st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
@@ -553,7 +569,7 @@ with tab_consolidado:
                 
         if not arquivos_para_processar:
             progress_container.empty()
-            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês.")
+            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês (Total lido na pasta: {len(arquivos)} arquivos).")
         else:
             progress_container.markdown(animacao_caminhao(10, f"{len(arquivos_para_processar)} arquivos encontrados. Baixando e empilhando..."), unsafe_allow_html=True)
             
