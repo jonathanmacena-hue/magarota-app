@@ -311,7 +311,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
 # ==========================================
-# 5. AGENT MAGAROTA (CHATBOT NO MENU LATERAL)
+# 5. AGENT MAGAROTA (CHATBOT NO MENU LATERAL COM FALLBACK CEGO)
 # ==========================================
 with st.sidebar:
     st.markdown("<h3 style='text-align: center; color: #0080FF;'>🤖 Suporte Magarota</h3>", unsafe_allow_html=True)
@@ -339,31 +339,23 @@ with st.sidebar:
                     genai.configure(api_key=chave_gemini)
                     history = [{"role": m["role"] if m["role"] == "user" else "model", "parts": [m["content"]]} for m in st.session_state.messages[:-1]]
                     
-                    # 🎯 CAÇADOR DE MODELOS ATUALIZADO (BLINDADO CONTRA PREVIEWS E VERSÕES ANTIGAS)
-                    modelos_tentativa = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-1.5-flash', 'gemini-pro']
-                    resposta_ia = None
-                    
-                    for nome in modelos_tentativa:
-                        try:
-                            model = genai.GenerativeModel(nome, system_instruction="Você é o Agent Magarota, assistente de logística da Magazine Luiza. Ajude o usuário de forma amigável e objetiva.")
-                            chat = model.start_chat(history=history)
-                            response = chat.send_message(prompt)
-                            resposta_ia = response.text
-                            break # Achou o modelo certo! Sai do loop.
-                        except Exception:
-                            continue # Deu erro nesse modelo? Pula pro próximo!
-                            
-                    if resposta_ia:
-                        st.markdown(resposta_ia)
-                        st.session_state.messages.append({"role": "assistant", "content": resposta_ia})
-                    else:
-                        st.error("Erro: O servidor do Google está passando por atualizações e não encontrou um modelo de chat compatível neste exato minuto.")
+                    # 🎯 TENTA O MODELO MAIS ESTÁVEL E ATUAL: 1.5-flash
+                    try:
+                        model = genai.GenerativeModel('gemini-1.5-flash')
+                        chat = model.start_chat(history=history)
+                        # Instrução de sistema injetada de forma invisível no prompt (livre de bugs da biblioteca)
+                        prompt_injetado = f"Comporte-se como o Agent Magarota, assistente de logística do Magazine Luiza. Responda essa dúvida de forma clara: {prompt}"
+                        response = chat.send_message(prompt_injetado)
+                        st.markdown(response.text)
+                        st.session_state.messages.append({"role": "assistant", "content": response.text})
+                    except Exception as erro_ia:
+                        st.error(f"Erro detalhado da IA: {erro_ia}")
                         
             except Exception as e:
-                st.error(f"Erro de Conexão com a IA: {e}")
+                st.error(f"Erro no módulo de IA: {e}")
 
 # ==========================================
-# 6. HEADER (TOPO DA TELA)
+# 6. HEADER E MENU DE NAVEGAÇÃO NO TOPO
 # ==========================================
 st.markdown("""
 <div style='display: flex; align-items: center;'>
@@ -390,7 +382,7 @@ with tab_inicio:
     A inteligência dos notebooks foi movida integralmente para este portal em nuvem para garantir uma operação contínua, rápida e imune a erros locais.
     Utilize as abas acima para navegar entre as ferramentas.
     
-    👉 **Precisa de ajuda?** Clique na setinha superior esquerda `( > )` para falar com a nossa Inteligência Artificial!
+    👉 **Precisa de ajuda?** Abra o menu lateral clicando na setinha `( > )` no canto superior esquerdo para falar com a nossa Inteligência Artificial!
     """)
 
 # ----------------------------------------
@@ -529,7 +521,7 @@ with tab_auditoria:
                 st.error(f"Erro ao acessar a pasta. Verifique o ID e as permissões. ({e})")
 
 # ----------------------------------------
-# MÓDULO 9: SUPER CONSOLIDADOR E DASHBOARD
+# MÓDULO 9: SUPER CONSOLIDADOR
 # ----------------------------------------
 with tab_consolidado:
     st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
@@ -561,7 +553,7 @@ with tab_consolidado:
                 
         if not arquivos_para_processar:
             progress_container.empty()
-            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês (Total lido na pasta: {len(arquivos)} arquivos).")
+            st.warning(f"⚠️ Nenhum arquivo válido encontrado para este mês.")
         else:
             progress_container.markdown(animacao_caminhao(10, f"{len(arquivos_para_processar)} arquivos encontrados. Baixando e empilhando..."), unsafe_allow_html=True)
             
