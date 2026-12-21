@@ -39,7 +39,7 @@ estilo_animado = """
         border-radius: 10px;
     }
     section[data-testid="stSidebar"] {
-        background-color: #FFFFFF !important;
+        background-color: #F8F9FA !important;
     }
     div[data-testid="stTabs"] button {
         font-size: 18px !important;
@@ -118,7 +118,6 @@ def download_bulletproof(drive_service, file_id):
 
 def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     arquivos_encontrados = []
-    
     query_arq = f"'{id_pasta_mae}' in parents and mimeType!='application/vnd.google-apps.folder' and trashed=false"
     try:
         arqs_raiz = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
@@ -305,11 +304,67 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     drive_service.files().create(body={'name': nome_arq_sin, 'parents': [ID_PASTA_SINCLOG_SAIDA]}, media_body=media_sin, supportsAllDrives=True).execute()
     os.remove(nome_arq_sin)
 
-    # 🎯 Esta linha foi corrigida integralmente, sem nenhum corte!
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
 # ==========================================
-# 5. HEADER (TOPO DA TELA BLINDADO COM HTML PURO)
+# 5. AGENT MAGAROTA (CHATBOT NA SIDEBAR)
+# ==========================================
+with st.sidebar:
+    st.markdown("<h3 style='text-align: center; color: #0080FF;'>🤖 Suporte Magarota</h3>", unsafe_allow_html=True)
+    st.info("Tire dúvidas sobre a operação logística ou sobre o painel.")
+    
+    if "messages" not in st.session_state:
+        st.session_state.messages = [{"role": "assistant", "content": "Olá, Jonathan! Sou o Agent Magarota. Como posso te ajudar hoje?"}]
+        
+    for msg in st.session_state.messages:
+        with st.chat_message(msg["role"]):
+            st.markdown(msg["content"])
+            
+    if prompt := st.chat_input("Digite sua dúvida aqui..."):
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user"):
+            st.markdown(prompt)
+            
+        with st.chat_message("assistant"):
+            with st.spinner("Agent pensando..."):
+                try:
+                    import google.generativeai as genai
+                    chave_gemini = st.secrets.get("GEMINI_API_KEY", "").strip()
+                    if not chave_gemini:
+                        st.warning("⚠️ Adicione a chave `GEMINI_API_KEY` nos Secrets do site.")
+                    else:
+                        genai.configure(api_key=chave_gemini)
+                        history = [{"role": m["role"] if m["role"] == "user" else "model", "parts": [m["content"]]} for m in st.session_state.messages[:-1]]
+                        
+                        # 🎯 TENTA O MODELO MAIS RÁPIDO DIRETAMENTE
+                        resposta_ia = None
+                        
+                        try:
+                            # Tentativa 1: O modelo flash com instrução de sistema nativa (Ajuste Fino de Personalidade)
+                            model = genai.GenerativeModel('gemini-1.5-flash', system_instruction="Você é o Agent Magarota, assistente especialista em logística do Magazine Luiza. Converse de forma natural, amigável e curta. Se o usuário disser apenas 'Oi', apenas cumprimente-o de volta e pergunte como pode ajudar.")
+                            chat = model.start_chat(history=history)
+                            response = chat.send_message(prompt)
+                            resposta_ia = response.text
+                        except:
+                            try:
+                                # Fallback Cego
+                                model = genai.GenerativeModel('gemini-pro')
+                                chat = model.start_chat(history=history)
+                                prompt_injetado = f"[Contexto oculto: Você é o Agent Magarota, assistente de logística do Magazine Luiza. Seja amigável. Se o usuário disser só 'oi', apenas cumprimente-o]. Usuário disse: {prompt}"
+                                response = chat.send_message(prompt_injetado)
+                                resposta_ia = response.text
+                            except Exception as falha_total:
+                                st.error(f"Erro na nuvem do Google: A API está temporariamente indisponível. Detalhe: {falha_total}")
+                                
+                        if resposta_ia:
+                            st.markdown(resposta_ia)
+                            st.session_state.messages.append({"role": "assistant", "content": resposta_ia})
+                            
+                except Exception as erro_ia:
+                    st.error(f"Erro de Conexão com a IA: {erro_ia}")
+
+# ==========================================
+# 6. HEADER E MENU DE NAVEGAÇÃO NO TOPO
 # ==========================================
 st.markdown("""
 <div style='display: flex; align-items: center;'>
@@ -319,10 +374,6 @@ st.markdown("""
 <br>
 """, unsafe_allow_html=True)
 
-# ==========================================
-# 6. MENU DE NAVEGAÇÃO NO TOPO (TABS PRINCIPAIS)
-# ==========================================
-st.write("") 
 tab_inicio, tab_gerador, tab_auditoria, tab_consolidado = st.tabs([
     "🏠 Tela Inicial", 
     "📦 1. Gerador de Propostas", 
@@ -340,7 +391,7 @@ with tab_inicio:
     A inteligência dos notebooks foi movida integralmente para este portal em nuvem para garantir uma operação contínua, rápida e imune a erros locais.
     Utilize as abas acima para navegar entre as ferramentas.
     
-    👉 **Precisa de ajuda?** Abra o menu lateral clicando na setinha `( > )` no canto superior esquerdo para falar com a nossa Inteligência Artificial!
+    👉 **Precisa de ajuda?** A barra lateral está livre! Clique na setinha `( > )` no canto superior esquerdo para falar com a nossa Inteligência Artificial!
     """)
 
 # ----------------------------------------
@@ -453,7 +504,8 @@ with tab_gerador:
 # MÓDULO 8: AUDITORIA DO DRIVE
 # ----------------------------------------
 with tab_auditoria:
-    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado.")
+    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado/renomeado.")
+    
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo = st.selectbox("Mês Exigido no Título do Arquivo:", meses_pt, index=10)
     pasta_alvo_ui = st.text_input("ID da Pasta a ser varrida:", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG') 
@@ -479,7 +531,7 @@ with tab_auditoria:
                 st.error(f"Erro ao acessar a pasta. Verifique o ID e as permissões. ({e})")
 
 # ----------------------------------------
-# MÓDULO 9: SUPER CONSOLIDADOR E DASHBOARD
+# MÓDULO 9: SUPER CONSOLIDADOR
 # ----------------------------------------
 with tab_consolidado:
     st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
@@ -640,75 +692,3 @@ with tab_consolidado:
                     df_ranking = df_dash[['ESTADO', 'faixas', 'Prazo Médio (Dias)']].sort_values('faixas', ascending=False)
                     df_ranking.rename(columns={'faixas': 'Qtd de Faixas'}, inplace=True)
                     st.dataframe(df_ranking, hide_index=True, use_container_width=True)
-
-# ==========================================
-# 7. AGENT MAGAROTA (CHATBOT NO MENU LATERAL)
-# ==========================================
-with st.sidebar:
-    st.markdown("<h3 style='text-align: center; color: #0080FF;'>🤖 Suporte Magarota</h3>", unsafe_allow_html=True)
-    st.info("Utilize este espaço para tirar dúvidas com a Inteligência Artificial sobre a operação logística.")
-    
-    if "messages" not in st.session_state:
-        st.session_state.messages = [{"role": "assistant", "content": "Olá, Jonathan! Sou o Agent Magarota. Como posso te ajudar hoje?"}]
-        
-    for msg in st.session_state.messages:
-        with st.chat_message(msg["role"]):
-            st.markdown(msg["content"])
-            
-    if prompt := st.chat_input("Digite sua dúvida aqui..."):
-        st.session_state.messages.append({"role": "user", "content": prompt})
-        with st.chat_message("user"):
-            st.markdown(prompt)
-            
-        with st.chat_message("assistant"):
-            with st.spinner("Agent pensando..."):
-                try:
-                    import google.generativeai as genai
-                    chave_gemini = st.secrets.get("GEMINI_API_KEY", "").strip()
-                    if not chave_gemini:
-                        st.warning("⚠️ Adicione a chave `GEMINI_API_KEY` nos Secrets do site.")
-                    else:
-                        genai.configure(api_key=chave_gemini)
-                        history = [{"role": m["role"] if m["role"] == "user" else "model", "parts": [m["content"]]} for m in st.session_state.messages[:-1]]
-                        
-                        # 🎯 CAÇADOR DEFINITIVO DE MODELOS
-                        modelo_escolhido = None
-                        lista_de_modelos = []
-                        
-                        try:
-                            # 1. Pede pro Google a lista real do que a sua chave pode acessar
-                            for m in genai.list_models():
-                                lista_de_modelos.append(m.name)
-                                if 'generateContent' in m.supported_generation_methods:
-                                    nome = m.name.lower()
-                                    # Foge de modelos de áudio, imagem e experimentais
-                                    if 'tts' not in nome and 'vision' not in nome and 'embedding' not in nome:
-                                        if 'flash' in nome and 'preview' not in nome and 'exp' not in nome:
-                                            modelo_escolhido = m.name
-                                            break
-                                            
-                            # Se o filtro de cima foi muito duro, pega qualquer um de texto disponível
-                            if not modelo_escolhido:
-                                for m in genai.list_models():
-                                    if 'generateContent' in m.supported_generation_methods and 'tts' not in m.name.lower():
-                                        modelo_escolhido = m.name
-                                        break
-                        except:
-                            # Se a API barrar a listagem, o plano B é o modelo padrão de texto de 2026/2027
-                            modelo_escolhido = 'gemini-2.0-flash'
-                                
-                        if not modelo_escolhido:
-                            st.error(f"Sua chave não tem acesso a modelos de chat. Os modelos disponíveis para a sua chave são: {lista_de_modelos}")
-                        else:
-                            model = genai.GenerativeModel(modelo_escolhido)
-                            chat = model.start_chat(history=history)
-                            
-                            # Injeção segura de sistema para não travar a API
-                            prompt_injetado = f"Comporte-se como Agent Magarota, assistente de logística da Magazine Luiza. Responda essa dúvida de forma curta e amigável: \n\n{prompt}"
-                            response = chat.send_message(prompt_injetado)
-                            
-                            st.markdown(response.text)
-                            st.session_state.messages.append({"role": "assistant", "content": response.text})
-                            
-                except Exception as erro_ia:
-                    st.error(f"Erro detalhado da IA: A conexão com o modelo foi rejeitada pelo servidor. ({erro_ia})")
