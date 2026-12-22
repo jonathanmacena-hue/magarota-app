@@ -202,19 +202,24 @@ def localizar_cabecalho(df_temp):
 def carregar_malhas_vivas():
     drive_service, _ = autenticar_robo()
     
-    # Função blindada que acha a linha certa do cabeçalho e aplica o DE/PARA
     def ler_excel_robusto(file_id):
         fh = download_bulletproof(drive_service, file_id)
         xls = pd.ExcelFile(fh)
+        
         aba_alvo = next((aba for aba in xls.sheet_names if 'TABELA' in aba.upper() or '3P' in aba.upper() or '1P' in aba.upper() or 'ABRANG' in aba.upper() or 'LM' in aba.upper()), xls.sheet_names[0])
         
         fh.seek(0)
         df_bruto = pd.read_excel(fh, header=None, sheet_name=aba_alvo)
-        idx = localizar_cabecalho(df_bruto) # Acha onde o cabeçalho real está
+        idx = localizar_cabecalho(df_bruto)
         
         fh.seek(0)
         df = pd.read_excel(fh, header=idx, sheet_name=aba_alvo)
         df.columns = [normalizar_colunas_depara(c) for c in df.columns]
+        
+        # Remove linhas fantasmas (vazias) no final do arquivo
+        if 'CEPINC' in df.columns:
+            df = df.dropna(subset=['CEPINC'])
+            
         return df
         
     df_1p = ler_excel_robusto(ID_MALHA_1P)
@@ -224,8 +229,10 @@ def carregar_malhas_vivas():
     return df_lm, df_1p, df_3p
 
 def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_col_cepinc='CEPINC'):
-    df_lm_nova['CEP_MATH'] = pd.to_numeric(df_lm_nova[nome_col_cepinc], errors='coerce').fillna(0)
-    df_base_antiga['CEP_MATH'] = pd.to_numeric(df_base_antiga[nome_col_cepinc], errors='coerce').fillna(0)
+    
+    # Forçar os tipos para int64 para evitar incompatibilidade matemática no merge_asof
+    df_lm_nova['CEP_MATH'] = pd.to_numeric(df_lm_nova[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
+    df_base_antiga['CEP_MATH'] = pd.to_numeric(df_base_antiga[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
     
     df_lm_nova = df_lm_nova.sort_values('CEP_MATH')
     df_base_antiga = df_base_antiga.sort_values('CEP_MATH')
