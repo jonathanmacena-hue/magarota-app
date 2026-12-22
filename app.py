@@ -103,24 +103,25 @@ def autenticar_robo():
     return drive_service, gc_client
 
 def download_bulletproof(drive_service, file_id):
-    try:
+    # Nova Lógica Híbrida Inteligente
+    file_info = drive_service.files().get(fileId=file_id, fields="mimeType", supportsAllDrives=True).execute()
+    mime_type = file_info.get('mimeType', '')
+    
+    fh = io.BytesIO()
+    if 'google-apps' in mime_type:
+        # Se for um Google Sheets, Google Docs nativo, usa export_media
+        export_mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        req = drive_service.files().export_media(fileId=file_id, mimeType=export_mime)
+    else:
+        # Se for um Excel .xlsx bruto hospedado, usa get_media
         req = drive_service.files().get_media(fileId=file_id, supportsAllDrives=True)
-        fh = io.BytesIO()
-        downloader = MediaIoBaseDownload(fh, req)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
-        fh.seek(0)
-        return fh
-    except Exception:
-        req = drive_service.files().export_media(fileId=file_id, mimeType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-        fh = io.BytesIO()
-        downloader = MediaIoBaseDownload(fh, req)
-        done = False
-        while not done:
-            _, done = downloader.next_chunk()
-        fh.seek(0)
-        return fh
+        
+    downloader = MediaIoBaseDownload(fh, req)
+    done = False
+    while not done:
+        _, done = downloader.next_chunk()
+    fh.seek(0)
+    return fh
 
 def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     arquivos_encontrados = []
@@ -169,6 +170,7 @@ def carregar_bases_referencia():
         
     return df_3p, df_coleta, df_depara
 
+
 # ==========================================
 # 4. FUNÇÕES DE NEGÓCIO E NORMALIZAÇÃO
 # ==========================================
@@ -206,42 +208,42 @@ def localizar_cabecalho(df_temp):
 def carregar_malhas_vivas():
     drive_service, gc_client = autenticar_robo()
     
-    # -------------------------------------------------------------
-    # FUNÇÃO BLINDADA VIA GSPREAD PARA IGNORAR ERRO 403 E LIMITE 10MB
-    # -------------------------------------------------------------
     def ler_excel_robusto(file_id):
-        # Acessa nativamente a API de Planilhas (Sem download/export_media)
-        planilha = gc_client.open_by_key(file_id)
-        
-        # Acha a aba correta
-        aba_alvo = next((ws for ws in planilha.worksheets() if 'TABELA' in ws.title.upper() or '3P' in ws.title.upper() or '1P' in ws.title.upper() or 'ABRANG' in ws.title.upper() or 'LM' in ws.title.upper()), planilha.sheet1)
-        
-        # Puxa todas as células para a memória numa tacada rápida
-        dados = aba_alvo.get_all_values()
-        df_bruto = pd.DataFrame(dados)
-        
-        # Localiza onde está o cabeçalho verdadeiro e fatia o DF
+        df_bruto = None
+        # Tenta a API Leve do Google Sheets primeiro (Ótimo para nativos como a LM)
+        try:
+            planilha = gc_client.open_by_key(file_id)
+            aba_alvo = next((ws for ws in planilha.worksheets() if 'TABELA' in ws.title.upper() or '3P' in ws.title.upper() or '1P' in ws.title.upper() or 'ABRANG' in ws.title.upper() or 'LM' in ws.title.upper()), planilha.sheet1)
+            dados = aba_alvo.get_all_values()
+            df_bruto = pd.DataFrame(dados)
+            
+        # Se for um Excel pesado hospedado (.xlsx), o GSpread dá 400 APIError. Cai pro download binário blindado
+        except Exception:
+            fh = download_bulletproof(drive_service, file_id)
+            xls = pd.ExcelFile(fh)
+            aba_alvo = next((aba for aba in xls.sheet_names if 'TABELA' in aba.upper() or '3P' in aba.upper() or '1P' in aba.upper() or 'ABRANG' in aba.upper() or 'LM' in aba.upper()), xls.sheet_names[0])
+            df_bruto = xls.parse(sheet_name=aba_alvo, header=None)
+            del xls
+            fh.close()
+            gc.collect()
+
+        # Fatiamento seguro da Memória
         idx = localizar_cabecalho(df_bruto)
         df = df_bruto.iloc[idx+1:].copy()
         df.columns = df_bruto.iloc[idx].values
         
-        # Limpeza severa de memória (Big Data)
         del df_bruto
-        del dados
         gc.collect() 
         
         df.columns = [normalizar_colunas_depara(c) for c in df.columns]
-        
-        # Proteção contra colunas duplicadas
         df = df.loc[:, ~df.columns.duplicated()].copy()
         
-        # Limpa linhas vazias e sujeiras
         if 'CEPINC' in df.columns:
             df = df.dropna(subset=['CEPINC'])
             df = df[df['CEPINC'].astype(str).str.strip() != '']
             df = df[df['CEPINC'].astype(str).str.upper() != 'NONE']
             
-        # Compressão Categórica (reduz RAM em 90%)
+        # Compressão para evitar Quedas (Big Data RAM Fix)
         for col in df.columns:
             if df[col].dtype == 'object' and df[col].nunique() < 1000:
                 df[col] = df[col].astype('category')
