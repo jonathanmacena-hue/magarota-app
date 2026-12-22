@@ -1,5 +1,6 @@
 import streamlit as st
 import pandas as pd
+import numpy as np
 import openpyxl
 from google.oauth2 import service_account
 from googleapiclient.discovery import build
@@ -123,7 +124,6 @@ def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
         arqs_raiz = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
         for a in arqs_raiz: arquivos_encontrados.append({'pasta': 'Raiz', 'id': a['id'], 'nome': a['name']})
     except: pass
-
     query_pastas = f"'{id_pasta_mae}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
     try:
         pastas = drive_service.files().list(q=query_pastas, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
@@ -133,11 +133,10 @@ def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
     except: pass
     return arquivos_encontrados
 
-@st.cache_data(ttl=86400, show_spinner="Baixando Malha 3P e Filiais... (Pode levar 1 minuto no 1º acesso do dia)") 
+@st.cache_data(ttl=86400, show_spinner=False) 
 def carregar_bases_referencia():
     drive_service, gc = autenticar_robo()
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
-    
     xls_3p = pd.ExcelFile(fh_3p)
     aba_alvo = next((aba for aba in xls_3p.sheet_names if 'TABELA' in aba.upper() or '3P' in aba.upper() or 'ABRANG' in aba.upper()), xls_3p.sheet_names[0])
     fh_3p.seek(0)
@@ -151,8 +150,7 @@ def carregar_bases_referencia():
             fh_3p.seek(0)
             df_coleta = pd.read_excel(fh_3p, sheet_name=aba_col)
             df_coleta.columns = [str(c).strip().upper() for c in df_coleta.columns]
-    except Exception:
-        pass
+    except Exception: pass
         
     planilha = gc.open_by_key(ID_LISTA_FILIAIS)
     try:
@@ -161,8 +159,7 @@ def carregar_bases_referencia():
         df_depara = pd.DataFrame(linhas[1:], columns=linhas[0])
         df_depara = df_depara.loc[:, df_depara.columns != '']
         df_depara.columns = [str(c).strip().upper() for c in df_depara.columns]
-    except:
-        df_depara = pd.DataFrame()
+    except: df_depara = pd.DataFrame()
         
     return df_3p, df_coleta, df_depara
 
@@ -242,7 +239,6 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 
     nome_seguro = re.sub(r'[\\/*?:"<>|]', "-", f"{cliente.strip()} - {base_str}")
 
-    # COMERCIAL
     fh_com = download_bulletproof(drive_service, ID_TEMPLATE_COM)
     wb_com = openpyxl.load_workbook(fh_com)
     ws_req = wb_com['REQUISITOS_COLETA']
@@ -269,7 +265,6 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     drive_service.files().create(body={'name': nome_arq_com, 'parents': [ID_PASTA_COMERCIAL_SAIDA]}, media_body=media_com, supportsAllDrives=True).execute()
     os.remove(nome_arq_com)
 
-    # SINCLOG
     fh_sin = download_bulletproof(drive_service, ID_TEMPLATE_SINCLOG)
     wb_sin = openpyxl.load_workbook(fh_sin)
     ws_sin = wb_sin.active
@@ -311,7 +306,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
 # ==========================================
 with st.sidebar:
     st.markdown("<h3 style='text-align: center; color: #0080FF;'>🤖 Suporte Magarota</h3>", unsafe_allow_html=True)
-    st.info("Tire dúvidas sobre a operação logística ou sobre o painel.")
+    st.info("Utilize este espaço para tirar dúvidas com a Inteligência Artificial sobre a operação logística.")
     
     if "messages" not in st.session_state:
         st.session_state.messages = [{"role": "assistant", "content": "Olá, Jonathan! Sou o Agent Magarota. Como posso te ajudar hoje?"}]
@@ -336,32 +331,38 @@ with st.sidebar:
                         genai.configure(api_key=chave_gemini)
                         history = [{"role": m["role"] if m["role"] == "user" else "model", "parts": [m["content"]]} for m in st.session_state.messages[:-1]]
                         
-                        # 🎯 TENTA O MODELO MAIS RÁPIDO DIRETAMENTE
-                        resposta_ia = None
-                        
+                        # 🎯 CAÇADOR DEFINITIVO DE MODELOS (BLINDADO CONTRA O ERRO DE TTS)
+                        modelo_escolhido = None
                         try:
-                            # Tentativa 1: O modelo flash com instrução de sistema nativa (Ajuste Fino de Personalidade)
-                            model = genai.GenerativeModel('gemini-1.5-flash', system_instruction="Você é o Agent Magarota, assistente especialista em logística do Magazine Luiza. Converse de forma natural, amigável e curta. Se o usuário disser apenas 'Oi', apenas cumprimente-o de volta e pergunte como pode ajudar.")
-                            chat = model.start_chat(history=history)
-                            response = chat.send_message(prompt)
-                            resposta_ia = response.text
+                            for m in genai.list_models():
+                                if 'generateContent' in m.supported_generation_methods:
+                                    nome = m.name.lower()
+                                    # EXCLUI os modelos de áudio, imagem e experimentais
+                                    if 'tts' not in nome and 'vision' not in nome and 'embedding' not in nome:
+                                        if 'flash' in nome and 'preview' not in nome:
+                                            modelo_escolhido = m.name
+                                            break
+                            if not modelo_escolhido:
+                                for m in genai.list_models():
+                                    if 'generateContent' in m.supported_generation_methods and 'tts' not in m.name.lower():
+                                        modelo_escolhido = m.name
+                                        break
                         except:
-                            try:
-                                # Fallback Cego
-                                model = genai.GenerativeModel('gemini-pro')
-                                chat = model.start_chat(history=history)
-                                prompt_injetado = f"[Contexto oculto: Você é o Agent Magarota, assistente de logística do Magazine Luiza. Seja amigável. Se o usuário disser só 'oi', apenas cumprimente-o]. Usuário disse: {prompt}"
-                                response = chat.send_message(prompt_injetado)
-                                resposta_ia = response.text
-                            except Exception as falha_total:
-                                st.error(f"Erro na nuvem do Google: A API está temporariamente indisponível. Detalhe: {falha_total}")
+                            modelo_escolhido = 'gemini-1.5-flash'
                                 
-                        if resposta_ia:
-                            st.markdown(resposta_ia)
-                            st.session_state.messages.append({"role": "assistant", "content": resposta_ia})
+                        if not modelo_escolhido:
+                            st.error("Sua chave não tem acesso a modelos de chat compatíveis.")
+                        else:
+                            model = genai.GenerativeModel(modelo_escolhido)
+                            chat = model.start_chat(history=history)
+                            prompt_injetado = f"Comporte-se como Agent Magarota, assistente de logística da Magazine Luiza. Responda essa dúvida de forma curta e amigável: \n\n{prompt}"
+                            response = chat.send_message(prompt_injetado)
+                            
+                            st.markdown(response.text)
+                            st.session_state.messages.append({"role": "assistant", "content": response.text})
                             
                 except Exception as erro_ia:
-                    st.error(f"Erro de Conexão com a IA: {erro_ia}")
+                    st.error(f"Erro detalhado da IA: {erro_ia}")
 
 # ==========================================
 # 6. HEADER E MENU DE NAVEGAÇÃO NO TOPO
@@ -374,11 +375,13 @@ st.markdown("""
 <br>
 """, unsafe_allow_html=True)
 
-tab_inicio, tab_gerador, tab_auditoria, tab_consolidado = st.tabs([
+# 🎯 AS 4 ABAS ESTÃO DE VOLTA: Agora com o GEOCOM!
+tab_inicio, tab_gerador, tab_auditoria, tab_consolidado, tab_geocom = st.tabs([
     "🏠 Tela Inicial", 
     "📦 1. Gerador de Propostas", 
     "🔍 2. Auditoria de Arquivos", 
-    "📊 3. Super Consolidador"
+    "📊 3. Super Consolidador",
+    "🎯 4. Pareamento GEOCOM"
 ])
 
 # ----------------------------------------
@@ -390,8 +393,6 @@ with tab_inicio:
     
     A inteligência dos notebooks foi movida integralmente para este portal em nuvem para garantir uma operação contínua, rápida e imune a erros locais.
     Utilize as abas acima para navegar entre as ferramentas.
-    
-    👉 **Precisa de ajuda?** A barra lateral está livre! Clique na setinha `( > )` no canto superior esquerdo para falar com a nossa Inteligência Artificial!
     """)
 
 # ----------------------------------------
@@ -504,8 +505,7 @@ with tab_gerador:
 # MÓDULO 8: AUDITORIA DO DRIVE
 # ----------------------------------------
 with tab_auditoria:
-    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado/renomeado.")
-    
+    st.write("Varre o Drive MIKA ANALISE para checar se algum cliente não foi atualizado.")
     meses_pt = ['Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho', 'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro']
     mes_alvo = st.selectbox("Mês Exigido no Título do Arquivo:", meses_pt, index=10)
     pasta_alvo_ui = st.text_input("ID da Pasta a ser varrida:", value='1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG') 
@@ -531,7 +531,7 @@ with tab_auditoria:
                 st.error(f"Erro ao acessar a pasta. Verifique o ID e as permissões. ({e})")
 
 # ----------------------------------------
-# MÓDULO 9: SUPER CONSOLIDADOR
+# MÓDULO 9: SUPER CONSOLIDADOR E DASHBOARD
 # ----------------------------------------
 with tab_consolidado:
     st.write("Varre qualquer pasta, lê abas 'Abrangência' (ou arquivos CSV diretos), alinha os De-Para de colunas e gera um Big Data CSV consolidado.")
@@ -692,3 +692,119 @@ with tab_consolidado:
                     df_ranking = df_dash[['ESTADO', 'faixas', 'Prazo Médio (Dias)']].sort_values('faixas', ascending=False)
                     df_ranking.rename(columns={'faixas': 'Qtd de Faixas'}, inplace=True)
                     st.dataframe(df_ranking, hide_index=True, use_container_width=True)
+
+
+# ----------------------------------------
+# MÓDULO 4: PAREAMENTO GEOCOM (NOVA ABA)
+# ----------------------------------------
+with tab_geocom:
+    st.write("Resolva buracos na malha fazendo o cruzamento de CEPs para descobrir a GEOCOM exata ou o vizinho mais próximo.")
+    
+    st.info("📦 **PASSO 1:** Faça o upload do arquivo ALVO e do arquivo de REFERÊNCIA.")
+    
+    col_alvo, col_ref = st.columns(2)
+    with col_alvo:
+        arq_alvo = st.file_uploader("Upload do Arquivo ALVO (.xlsx)", type=['xlsx'])
+    with col_ref:
+        arq_ref = st.file_uploader("Upload do Arquivo de REFERÊNCIA (.xlsx)", type=['xlsx'])
+        
+    if st.button("⚙️ Iniciar Pareamento Automático", type="primary"):
+        if arq_alvo and arq_ref:
+            with st.spinner("Lendo arquivos e calculando matriz de distâncias..."):
+                try:
+                    df_alvo = pd.read_excel(arq_alvo)
+                    df_ref = pd.read_excel(arq_ref)
+                    
+                    df_alvo.columns = df_alvo.columns.str.strip().str.upper()
+                    df_ref.columns = df_ref.columns.str.strip().str.upper()
+                    
+                    colunas_cep = ['CEP INICIAL', 'CEP FINAL']
+                    falta_coluna = False
+                    
+                    for col in colunas_cep:
+                        if col not in df_alvo.columns:
+                            st.error(f"❌ Coluna '{col}' não encontrada no arquivo ALVO.")
+                            falta_coluna = True
+                        if col not in df_ref.columns:
+                            st.error(f"❌ Coluna '{col}' não encontrada no arquivo de REFERÊNCIA.")
+                            falta_coluna = True
+                            
+                    if not falta_coluna:
+                        for col in colunas_cep:
+                            df_alvo[col] = pd.to_numeric(df_alvo[col], errors='coerce')
+                            df_ref[col] = pd.to_numeric(df_ref[col], errors='coerce')
+                            
+                        df_alvo = df_alvo.dropna(subset=['CEP INICIAL', 'CEP FINAL']).copy()
+                        df_ref = df_ref.dropna(subset=['CEP INICIAL', 'CEP FINAL', 'GEOCOM']).copy()
+                        
+                        ref_limpa = df_ref[['CEP INICIAL', 'CEP FINAL', 'GEOCOM']].sort_values('CEP INICIAL').reset_index(drop=True)
+                        alvo_ordenado = df_alvo.sort_values('CEP INICIAL').reset_index(drop=True)
+                        
+                        # ETAPA 1: MATCH DIRETO / CONTIDO
+                        df_merge = pd.merge_asof(
+                            alvo_ordenado,
+                            ref_limpa,
+                            on='CEP INICIAL',
+                            suffixes=('', '_REF'),
+                            direction='backward'
+                        )
+                        
+                        cond_contido = (df_merge['CEP FINAL'] <= df_merge['CEP FINAL_REF'])
+                        df_merge['GEOCOM_FINAL'] = np.where(cond_contido, df_merge['GEOCOM_REF'], None)
+                        df_merge['METODO_MATCH'] = np.where(cond_contido, 'MATCH_DIRETO', None)
+                        
+                        # ETAPA 2: PROXIMIDADE POR PONTO DE PARTIDA
+                        cond_inicial_dentro = df_merge['GEOCOM_FINAL'].isna() & (df_merge['CEP INICIAL'] <= df_merge['CEP FINAL_REF'])
+                        df_merge.loc[cond_inicial_dentro, 'GEOCOM_FINAL'] = df_merge.loc[cond_inicial_dentro, 'GEOCOM_REF']
+                        df_merge.loc[cond_inicial_dentro, 'METODO_MATCH'] = 'SOBREPOSICAO_FAIXA'
+                        
+                        # ETAPA 3: VIZINHO MAIS PRÓXIMO
+                        linhas_vazias = df_merge['GEOCOM_FINAL'].isna()
+                        total_vazios = linhas_vazias.sum()
+                        
+                        if total_vazios > 0:
+                            ref_ceps_ini = ref_limpa['CEP INICIAL'].values
+                            ref_geocoms = ref_limpa['GEOCOM'].values
+                            
+                            def achar_mais_proximo(cep_alvo):
+                                idx_proximo = np.abs(ref_ceps_ini - cep_alvo).argmin()
+                                return ref_geocoms[idx_proximo]
+                                
+                            df_merge.loc[linhas_vazias, 'GEOCOM_FINAL'] = df_merge.loc[linhas_vazias, 'CEP INICIAL'].apply(achar_mais_proximo)
+                            df_merge.loc[linhas_vazias, 'METODO_MATCH'] = 'VIZINHO_MAIS_PROXIMO'
+                            
+                        # LIMPEZA FINAL
+                        if 'GEOCOM' in df_merge.columns:
+                            df_merge = df_merge.drop(columns=['GEOCOM'])
+                            
+                        df_merge = df_merge.rename(columns={'GEOCOM_FINAL': 'GEOCOM', 'METODO_MATCH': 'STATUS_GEOCOM'})
+                        df_merge = df_merge.drop(columns=['CEP FINAL_REF', 'GEOCOM_REF'], errors='ignore')
+                        
+                        # Preparando o arquivo de saída
+                        output = io.BytesIO()
+                        with pd.ExcelWriter(output, engine='openpyxl') as writer:
+                            df_merge.to_excel(writer, index=False, sheet_name='GEOCOM_PROCESSADO')
+                        output.seek(0)
+                        
+                        st.success(f"✅ Sucesso! {len(df_merge)} linhas processadas. Sem linhas vazias.")
+                        
+                        col_result, col_btn = st.columns(2)
+                        with col_result:
+                            st.write("📈 Resumo de Atribuição de GEOCOM:")
+                            resumo = df_merge['STATUS_GEOCOM'].value_counts().reset_index()
+                            resumo.columns = ['Status do Pareamento', 'Qtd de Linhas']
+                            st.dataframe(resumo, hide_index=True)
+                            
+                        with col_btn:
+                            st.write("📥 Baixe seu arquivo pronto:")
+                            st.download_button(
+                                label="⬇️ Baixar Relatório Processado", 
+                                data=output, 
+                                file_name="BASE_PROCESSADA_COM_GEOCOM.xlsx", 
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                type="primary"
+                            )
+                except Exception as e:
+                    st.error(f"❌ Erro ao processar os arquivos: {e}")
+        else:
+            st.warning("⚠️ Você precisa anexar os DOIS arquivos (Alvo e Referência) para iniciar o cruzamento.")
