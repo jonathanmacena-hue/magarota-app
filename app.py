@@ -231,6 +231,9 @@ def carregar_malhas_vivas():
         
         df.columns = [normalizar_colunas_depara(c) for c in df.columns]
         
+        # === PROTEÇÃO CONTRA COLUNAS DUPLICADAS ("UNNAMED") ===
+        df = df.loc[:, ~df.columns.duplicated()].copy()
+        
         if 'CEPINC' in df.columns:
             df = df.dropna(subset=['CEPINC'])
             
