@@ -426,7 +426,6 @@ st.markdown("""
 <br>
 """, unsafe_allow_html=True)
 
-# 🎯 AS 6 ABAS AGORA INCLUEM A QUEBRA DE MALHA
 tab_inicio, tab_gerador, tab_auditoria, tab_consolidado, tab_geocom, tab_quebra = st.tabs([
     "🏠 Tela Inicial", 
     "📦 1. Gerador de Propostas", 
@@ -865,7 +864,14 @@ with tab_geocom:
 with tab_quebra:
     st.write("Sincronize as alterações (quebras) de faixa de CEP feitas na LM para as planilhas de 1P e 3P automaticamente.")
     
+    # === A MÁGICA DO SESSION STATE ===
+    if 'analisar_malhas_clicado' not in st.session_state:
+        st.session_state.analisar_malhas_clicado = False
+        
     if st.button("🔄 Conectar e Analisar Malhas (LM vs 1P/3P)", type="primary"):
+        st.session_state.analisar_malhas_clicado = True
+        
+    if st.session_state.analisar_malhas_clicado:
         progress_container = st.empty()
         progress_container.markdown(animacao_caminhao(20, "Conectando ao Google Sheets e baixando malhas..."), unsafe_allow_html=True)
         
@@ -873,14 +879,10 @@ with tab_quebra:
             df_lm, df_1p, df_3p = carregar_malhas_vivas()
             progress_container.markdown(animacao_caminhao(60, "Calculando intersecção de CEPs (Diff)..."), unsafe_allow_html=True)
             
-            # Checagem rápida de diferença de linhas base (LM costuma ditar o tamanho padrão)
             linhas_lm = len(df_lm)
-            
-            # Encontrando o nome das colunas de Origem
             col_origem_1p = next((c for c in df_1p.columns if 'ORIGEM CD' in c), 'ORIGEM CD')
             col_origem_3p = next((c for c in df_3p.columns if 'ORIGEM' in c), 'ORIGEM')
             
-            # Conta quantas faixas base cada um tem usando uma origem de amostra
             amostra_1p = df_1p[df_1p[col_origem_1p] == df_1p[col_origem_1p].iloc[0]]
             linhas_amostra_1p = len(amostra_1p)
             
@@ -895,9 +897,8 @@ with tab_quebra:
                         df_1p_novo = sincronizar_malha_por_origem(df_lm, df_1p, col_origem=col_origem_1p)
                         df_3p_novo = sincronizar_malha_por_origem(df_lm, df_3p, col_origem=col_origem_3p)
                         
-                        st.success("✅ Malhas processadas com sucesso! Prazos das origens (Fintrans, Transporte, etc.) preservados perfeitamente.")
+                        st.success("✅ Malhas processadas com sucesso! Arquivos em memória gerados, suas planilhas originais NÃO foram tocadas.")
                         
-                        # Conversão para Excel em Memória para Download
                         out_1p = io.BytesIO()
                         df_1p_novo.to_excel(out_1p, index=False, engine='openpyxl')
                         out_1p.seek(0)
