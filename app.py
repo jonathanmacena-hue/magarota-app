@@ -164,7 +164,6 @@ def carregar_bases_referencia():
         
     return df_3p, df_coleta, df_depara
 
-
 # ==========================================
 # 4. FUNÇÕES DE NEGÓCIO E NORMALIZAÇÃO
 # ==========================================
@@ -216,7 +215,6 @@ def carregar_malhas_vivas():
         df = pd.read_excel(fh, header=idx, sheet_name=aba_alvo)
         df.columns = [normalizar_colunas_depara(c) for c in df.columns]
         
-        # Remove linhas fantasmas (vazias) no final do arquivo
         if 'CEPINC' in df.columns:
             df = df.dropna(subset=['CEPINC'])
             
@@ -230,14 +228,12 @@ def carregar_malhas_vivas():
 
 def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_col_cepinc='CEPINC'):
     
-    # Forçar os tipos para int64 para evitar incompatibilidade matemática no merge_asof
     df_lm_nova['CEP_MATH'] = pd.to_numeric(df_lm_nova[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
     df_base_antiga['CEP_MATH'] = pd.to_numeric(df_base_antiga[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
     
     df_lm_nova = df_lm_nova.sort_values('CEP_MATH')
     df_base_antiga = df_base_antiga.sort_values('CEP_MATH')
     
-    # Colunas que a LM vai "Injetar" no 1P e 3P (Apenas Geografia e Risco)
     colunas_geo_lm = ['CEPINC', 'CEPFIM', 'ESTADO', 'CIDADE', 'IBGE', 'TIPO DE LOCALIDADE', 
                       'RISCO', 'RISCO SINCLOG', 'GEOCOM FINANCEIRO', 'GEOCOM SINCLOG', 
                       'REGIONAL', 'CLASSIFICACAO DE RISCO GRIS', 'CEP_MATH']
@@ -253,11 +249,9 @@ def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_co
         
         df_origem_filtrada = df_base_antiga[df_base_antiga[col_origem] == origem].copy()
         
-        # Apaga os CEPs/Risco antigos da base de 1P/3P para ela herdar os novos da LM
         colunas_para_dropar = [c for c in colunas_geo_lm if c in df_origem_filtrada.columns and c != 'CEP_MATH']
         df_origem_limpa = df_origem_filtrada.drop(columns=colunas_para_dropar, errors='ignore')
         
-        # Cruzamento (Merge Asof) preservando Prazos Originais
         df_merged = pd.merge_asof(
             df_lm_enxuta,
             df_origem_limpa,
@@ -271,7 +265,6 @@ def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_co
     df_final = pd.concat(dfs_processados, ignore_index=True)
     df_final = df_final.drop(columns=['CEP_MATH'], errors='ignore')
     
-    # Organiza a exibição: Origem e Geografia na frente, Prazos logo depois
     cols_frente = [col_origem, 'CEPINC', 'CEPFIM', 'ESTADO', 'CIDADE']
     cols_frente = [c for c in cols_frente if c in df_final.columns]
     resto = [c for c in df_final.columns if c not in cols_frente]
@@ -456,6 +449,7 @@ st.markdown("""
 <br>
 """, unsafe_allow_html=True)
 
+# 🎯 DECLARAÇÃO OFICIAL DAS 6 ABAS (MANTENHA ISSO INTACTO)
 tab_inicio, tab_gerador, tab_auditoria, tab_consolidado, tab_geocom, tab_quebra = st.tabs([
     "🏠 Tela Inicial", 
     "📦 1. Gerador de Propostas", 
