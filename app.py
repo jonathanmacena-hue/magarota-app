@@ -107,14 +107,18 @@ def download_bulletproof(drive_service, file_id):
         req = drive_service.files().get_media(fileId=file_id, supportsAllDrives=True)
         fh = io.BytesIO()
         downloader = MediaIoBaseDownload(fh, req)
-        while not downloader.next_chunk(): pass
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
         fh.seek(0)
         return fh
     except Exception:
         req = drive_service.files().export_media(fileId=file_id, mimeType='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
         fh = io.BytesIO()
         downloader = MediaIoBaseDownload(fh, req)
-        while not downloader.next_chunk(): pass
+        done = False
+        while not done:
+            _, done = downloader.next_chunk()
         fh.seek(0)
         return fh
 
@@ -165,7 +169,6 @@ def carregar_bases_referencia():
         
     return df_3p, df_coleta, df_depara
 
-
 # ==========================================
 # 4. FUNÇÕES DE NEGÓCIO E NORMALIZAÇÃO
 # ==========================================
@@ -201,49 +204,48 @@ def localizar_cabecalho(df_temp):
 
 @st.cache_data(ttl=600, show_spinner=False)
 def carregar_malhas_vivas():
-    drive_service, _ = autenticar_robo()
+    drive_service, gc_client = autenticar_robo()
     
     # -------------------------------------------------------------
-    # FUNÇÃO BLINDADA COM COMPRESSÃO DE MEMÓRIA PARA BIG DATA (340k+)
+    # FUNÇÃO BLINDADA VIA GSPREAD PARA IGNORAR ERRO 403 E LIMITE 10MB
     # -------------------------------------------------------------
     def ler_excel_robusto(file_id):
-        fh = download_bulletproof(drive_service, file_id)
+        # Acessa nativamente a API de Planilhas (Sem download/export_media)
+        planilha = gc_client.open_by_key(file_id)
         
-        # 1. Abre o XML do Excel UMA única vez
-        xls = pd.ExcelFile(fh)
-        aba_alvo = next((aba for aba in xls.sheet_names if 'TABELA' in aba.upper() or '3P' in aba.upper() or '1P' in aba.upper() or 'ABRANG' in aba.upper() or 'LM' in aba.upper()), xls.sheet_names[0])
+        # Acha a aba correta
+        aba_alvo = next((ws for ws in planilha.worksheets() if 'TABELA' in ws.title.upper() or '3P' in ws.title.upper() or '1P' in ws.title.upper() or 'ABRANG' in ws.title.upper() or 'LM' in ws.title.upper()), planilha.sheet1)
         
-        # 2. Lê tudo para a memória
-        df_bruto = xls.parse(sheet_name=aba_alvo, header=None)
+        # Puxa todas as células para a memória numa tacada rápida
+        dados = aba_alvo.get_all_values()
+        df_bruto = pd.DataFrame(dados)
         
-        # 3. Acha o cabeçalho real
+        # Localiza onde está o cabeçalho verdadeiro e fatia o DF
         idx = localizar_cabecalho(df_bruto)
-        
-        # 4. Fatia as linhas corretas
         df = df_bruto.iloc[idx+1:].copy()
         df.columns = df_bruto.iloc[idx].values
         
-        # 5. LIXEIRA DE MEMÓRIA (Essencial para não derrubar o Streamlit com 340k linhas)
+        # Limpeza severa de memória (Big Data)
         del df_bruto
-        del xls
-        fh.close()
+        del dados
         gc.collect() 
         
         df.columns = [normalizar_colunas_depara(c) for c in df.columns]
         
-        # === PROTEÇÃO CONTRA COLUNAS DUPLICADAS ("UNNAMED") ===
+        # Proteção contra colunas duplicadas
         df = df.loc[:, ~df.columns.duplicated()].copy()
         
+        # Limpa linhas vazias e sujeiras
         if 'CEPINC' in df.columns:
             df = df.dropna(subset=['CEPINC'])
+            df = df[df['CEPINC'].astype(str).str.strip() != '']
+            df = df[df['CEPINC'].astype(str).str.upper() != 'NONE']
             
-        # 6. COMPRESSÃO DE DADOS (Reduz RAM em 90%)
+        # Compressão Categórica (reduz RAM em 90%)
         for col in df.columns:
-            if df[col].dtype == 'object':
-                # Se tiver menos de 1000 valores únicos, vira categoria (Ex: SP, RJ, Nomes de Origem)
-                if df[col].nunique() < 1000:
-                    df[col] = df[col].astype('category')
-                    
+            if df[col].dtype == 'object' and df[col].nunique() < 1000:
+                df[col] = df[col].astype('category')
+                
         return df
         
     df_1p = ler_excel_robusto(ID_MALHA_1P)
@@ -254,7 +256,6 @@ def carregar_malhas_vivas():
 
 def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_col_cepinc='CEPINC'):
     
-    # Forçar os tipos para int64 para evitar incompatibilidade matemática no merge_asof
     df_lm_nova['CEP_MATH'] = pd.to_numeric(df_lm_nova[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
     df_base_antiga['CEP_MATH'] = pd.to_numeric(df_base_antiga[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
     
@@ -297,14 +298,13 @@ def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_co
     resto = [c for c in df_final.columns if c not in cols_frente]
     df_final = df_final[cols_frente + resto]
     
-    # Limpeza extra para manter o servidor de pé na concatenação
     gc.collect()
     
     return df_final
 
 
 def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, hora_coleta, regra_prazo, servico_sinclog):
-    drive_service, _ = autenticar_robo()
+    drive_service, gc_client = autenticar_robo()
     df_3p, _, df_depara = carregar_bases_referencia()
     
     col_cd = next((c for c in df_3p.columns if 'CD' in c and 'ORIG' in c), 'CD ORIGEM')
