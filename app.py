@@ -103,17 +103,14 @@ def autenticar_robo():
     return drive_service, gc_client
 
 def download_bulletproof(drive_service, file_id):
-    # Nova Lógica Híbrida Inteligente
     file_info = drive_service.files().get(fileId=file_id, fields="mimeType", supportsAllDrives=True).execute()
     mime_type = file_info.get('mimeType', '')
     
     fh = io.BytesIO()
     if 'google-apps' in mime_type:
-        # Se for um Google Sheets, Google Docs nativo, usa export_media
         export_mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         req = drive_service.files().export_media(fileId=file_id, mimeType=export_mime)
     else:
-        # Se for um Excel .xlsx bruto hospedado, usa get_media
         req = drive_service.files().get_media(fileId=file_id, supportsAllDrives=True)
         
     downloader = MediaIoBaseDownload(fh, req)
@@ -145,7 +142,10 @@ def carregar_bases_referencia():
     drive_service, gc_client = autenticar_robo()
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
     xls_3p = pd.ExcelFile(fh_3p)
-    aba_alvo = next((aba for aba in xls_3p.sheet_names if 'TABELA' in aba.upper() or '3P' in aba.upper() or 'ABRANG' in aba.upper()), xls_3p.sheet_names[0])
+    
+    # Aba 3P exata
+    aba_alvo = next((aba for aba in xls_3p.sheet_names if 'TABELA GRUPO 3P' in aba.upper() or '3P' in aba.upper() or 'ABRANG' in aba.upper()), xls_3p.sheet_names[0])
+    
     fh_3p.seek(0)
     df_3p = pd.read_excel(fh_3p, sheet_name=aba_alvo)
     df_3p.columns = [str(c).strip().upper() for c in df_3p.columns]
@@ -184,9 +184,12 @@ def normalizar_colunas_depara(nome_coluna):
     t = str(nome_coluna).upper().strip()
     t = unicodedata.normalize('NFKD', t).encode('ASCII', 'ignore').decode('utf-8')
     t = " ".join(t.split()) 
+    
+    str_limpa = re.sub(r'[^A-Z]', '', t)
+    if 'CEPIN' in str_limpa: return 'CEPINC'
+    if 'CEPFIM' in str_limpa or 'CEPFINAL' in str_limpa: return 'CEPFIM'
+    
     if t in ['BASE', 'BASE ENTREGA', 'ABRANGENCIA 1P E FULL']: return 'BASE'
-    if t in ['CEPINIC', 'CEPINC', 'CEP INICIAL', 'CEP INICIAL DE COLETA']: return 'CEPINC'
-    if t in ['CEPFIM', 'CEP FINAL']: return 'CEPFIM'
     if t in ['CLASSIFICACAO DE RISCO SINCLOG', 'RISCO SINCLOG']: return 'RISCO SINCLOG'
     if t in ['CLASSIFICACAO DE RISCO ATUAL', 'RISCO', 'RISCO FINANCEIRO', 'CLASSIFICACAO DE RISCO']: return 'RISCO'
     if t == 'PRAZO': return 'PRAZO TOTAL'
@@ -208,26 +211,47 @@ def localizar_cabecalho(df_temp):
 def carregar_malhas_vivas():
     drive_service, gc_client = autenticar_robo()
     
+    # RADAR DE ABAS SNIPER (Usando os nomes exatos passados por você)
+    def achar_aba_alvo_nomes(nomes_abas):
+        abas_limpas = [aba for aba in nomes_abas if not any(x in aba.upper() for x in ['EXCLU', 'INCLU', 'TROCA', 'RESPOSTAS'])]
+        
+        # 1. Busca Direta pelos Nomes Oficiais
+        for aba in abas_limpas:
+            t = aba.upper()
+            if 'MAGALOG ATUALIZADA' in t or 'TABELA GRUPO 1P' in t or 'TABELA GRUPO 3P' in t:
+                return aba
+                
+        # 2. Busca Genérica caso alguém altere o nome no futuro
+        for aba in abas_limpas:
+            t = aba.upper()
+            if 'ABRANG' in t or 'TABELA' in t or '3P' in t or '1P' in t:
+                return aba
+                
+        return abas_limpas[0] if abas_limpas else nomes_abas[0]
+
     def ler_excel_robusto(file_id):
         df_bruto = None
-        # Tenta a API Leve do Google Sheets primeiro (Ótimo para nativos como a LM)
         try:
             planilha = gc_client.open_by_key(file_id)
-            aba_alvo = next((ws for ws in planilha.worksheets() if 'TABELA' in ws.title.upper() or '3P' in ws.title.upper() or '1P' in ws.title.upper() or 'ABRANG' in ws.title.upper() or 'LM' in ws.title.upper()), planilha.sheet1)
+            nomes_abas = [ws.title for ws in planilha.worksheets()]
+            nome_alvo = achar_aba_alvo_nomes(nomes_abas)
+            aba_alvo = planilha.worksheet(nome_alvo)
+            
             dados = aba_alvo.get_all_values()
             df_bruto = pd.DataFrame(dados)
             
-        # Se for um Excel pesado hospedado (.xlsx), o GSpread dá 400 APIError. Cai pro download binário blindado
         except Exception:
             fh = download_bulletproof(drive_service, file_id)
             xls = pd.ExcelFile(fh)
-            aba_alvo = next((aba for aba in xls.sheet_names if 'TABELA' in aba.upper() or '3P' in aba.upper() or '1P' in aba.upper() or 'ABRANG' in aba.upper() or 'LM' in aba.upper()), xls.sheet_names[0])
-            df_bruto = xls.parse(sheet_name=aba_alvo, header=None)
+            
+            nomes_abas = xls.sheet_names
+            nome_alvo = achar_aba_alvo_nomes(nomes_abas)
+            
+            df_bruto = xls.parse(sheet_name=nome_alvo, header=None)
             del xls
             fh.close()
             gc.collect()
 
-        # Fatiamento seguro da Memória
         idx = localizar_cabecalho(df_bruto)
         df = df_bruto.iloc[idx+1:].copy()
         df.columns = df_bruto.iloc[idx].values
@@ -243,7 +267,6 @@ def carregar_malhas_vivas():
             df = df[df['CEPINC'].astype(str).str.strip() != '']
             df = df[df['CEPINC'].astype(str).str.upper() != 'NONE']
             
-        # Compressão para evitar Quedas (Big Data RAM Fix)
         for col in df.columns:
             if df[col].dtype == 'object' and df[col].nunique() < 1000:
                 df[col] = df[col].astype('category')
@@ -264,9 +287,8 @@ def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_co
     df_lm_nova = df_lm_nova.sort_values('CEP_MATH')
     df_base_antiga = df_base_antiga.sort_values('CEP_MATH')
     
-    colunas_geo_lm = ['CEPINC', 'CEPFIM', 'ESTADO', 'CIDADE', 'IBGE', 'TIPO DE LOCALIDADE', 
-                      'RISCO', 'RISCO SINCLOG', 'GEOCOM FINANCEIRO', 'GEOCOM SINCLOG', 
-                      'REGIONAL', 'CLASSIFICACAO DE RISCO GRIS', 'CEP_MATH']
+    # A LM dita EXCLUSIVAMENTE os ranges de CEP. Todo o resto vem original do 1P/3P.
+    colunas_geo_lm = ['CEPINC', 'CEPFIM', 'CEP_MATH']
                       
     cols_lm_validas = [c for c in colunas_geo_lm if c in df_lm_nova.columns]
     df_lm_enxuta = df_lm_nova[cols_lm_validas].copy()
@@ -279,6 +301,7 @@ def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_co
         
         df_origem_filtrada = df_base_antiga[df_base_antiga[col_origem] == origem].copy()
         
+        # Remove apenas CEPINC e CEPFIM antigos da base de 1P/3P. (Mantém Geocom, Riscos, Prazos da origem)
         colunas_para_dropar = [c for c in colunas_geo_lm if c in df_origem_filtrada.columns and c != 'CEP_MATH']
         df_origem_limpa = df_origem_filtrada.drop(columns=colunas_para_dropar, errors='ignore')
         
