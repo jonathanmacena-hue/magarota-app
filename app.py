@@ -164,29 +164,9 @@ def carregar_bases_referencia():
         
     return df_3p, df_coleta, df_depara
 
-@st.cache_data(ttl=600, show_spinner=False)
-def carregar_malhas_vivas():
-    drive_service, _ = autenticar_robo()
-    
-    # Baixa 1P
-    fh_1p = download_bulletproof(drive_service, ID_MALHA_1P)
-    df_1p = pd.read_excel(fh_1p)
-    df_1p.columns = [str(c).strip().upper() for c in df_1p.columns]
-    
-    # Baixa 3P
-    fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
-    df_3p = pd.read_excel(fh_3p)
-    df_3p.columns = [str(c).strip().upper() for c in df_3p.columns]
-    
-    # Baixa LM
-    fh_lm = download_bulletproof(drive_service, ID_MALHA_LM)
-    df_lm = pd.read_excel(fh_lm)
-    df_lm.columns = [str(c).strip().upper() for c in df_lm.columns]
-    
-    return df_lm, df_1p, df_3p
 
 # ==========================================
-# 4. FUNÇÕES DE NEGÓCIO
+# 4. FUNÇÕES DE NEGÓCIO E NORMALIZAÇÃO
 # ==========================================
 def formatar_cep(cep_bruto):
     if pd.isna(cep_bruto): return ""
@@ -218,6 +198,31 @@ def localizar_cabecalho(df_temp):
             return i
     return 0 
 
+@st.cache_data(ttl=600, show_spinner=False)
+def carregar_malhas_vivas():
+    drive_service, _ = autenticar_robo()
+    
+    # Função blindada que acha a linha certa do cabeçalho e aplica o DE/PARA
+    def ler_excel_robusto(file_id):
+        fh = download_bulletproof(drive_service, file_id)
+        xls = pd.ExcelFile(fh)
+        aba_alvo = next((aba for aba in xls.sheet_names if 'TABELA' in aba.upper() or '3P' in aba.upper() or '1P' in aba.upper() or 'ABRANG' in aba.upper() or 'LM' in aba.upper()), xls.sheet_names[0])
+        
+        fh.seek(0)
+        df_bruto = pd.read_excel(fh, header=None, sheet_name=aba_alvo)
+        idx = localizar_cabecalho(df_bruto) # Acha onde o cabeçalho real está
+        
+        fh.seek(0)
+        df = pd.read_excel(fh, header=idx, sheet_name=aba_alvo)
+        df.columns = [normalizar_colunas_depara(c) for c in df.columns]
+        return df
+        
+    df_1p = ler_excel_robusto(ID_MALHA_1P)
+    df_3p = ler_excel_robusto(ID_MALHA_3P)
+    df_lm = ler_excel_robusto(ID_MALHA_LM)
+    
+    return df_lm, df_1p, df_3p
+
 def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_col_cepinc='CEPINC'):
     df_lm_nova['CEP_MATH'] = pd.to_numeric(df_lm_nova[nome_col_cepinc], errors='coerce').fillna(0)
     df_base_antiga['CEP_MATH'] = pd.to_numeric(df_base_antiga[nome_col_cepinc], errors='coerce').fillna(0)
@@ -225,19 +230,29 @@ def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_co
     df_lm_nova = df_lm_nova.sort_values('CEP_MATH')
     df_base_antiga = df_base_antiga.sort_values('CEP_MATH')
     
-    dfs_processados = []
+    # Colunas que a LM vai "Injetar" no 1P e 3P (Apenas Geografia e Risco)
+    colunas_geo_lm = ['CEPINC', 'CEPFIM', 'ESTADO', 'CIDADE', 'IBGE', 'TIPO DE LOCALIDADE', 
+                      'RISCO', 'RISCO SINCLOG', 'GEOCOM FINANCEIRO', 'GEOCOM SINCLOG', 
+                      'REGIONAL', 'CLASSIFICACAO DE RISCO GRIS', 'CEP_MATH']
+                      
+    cols_lm_validas = [c for c in colunas_geo_lm if c in df_lm_nova.columns]
+    df_lm_enxuta = df_lm_nova[cols_lm_validas].copy()
     
+    dfs_processados = []
     origens = df_base_antiga[col_origem].unique()
+    
     for origem in origens:
         if pd.isna(origem): continue
         
         df_origem_filtrada = df_base_antiga[df_base_antiga[col_origem] == origem].copy()
         
-        colunas_para_dropar = [c for c in ['CEPINC', 'CEPFIM', 'ESTADO', 'CIDADE', 'IBGE', 'TIPO DE LOCALIDADE'] if c in df_origem_filtrada.columns]
+        # Apaga os CEPs/Risco antigos da base de 1P/3P para ela herdar os novos da LM
+        colunas_para_dropar = [c for c in colunas_geo_lm if c in df_origem_filtrada.columns and c != 'CEP_MATH']
         df_origem_limpa = df_origem_filtrada.drop(columns=colunas_para_dropar, errors='ignore')
         
+        # Cruzamento (Merge Asof) preservando Prazos Originais
         df_merged = pd.merge_asof(
-            df_lm_nova,
+            df_lm_enxuta,
             df_origem_limpa,
             on='CEP_MATH',
             direction='backward'
@@ -248,7 +263,15 @@ def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_co
         
     df_final = pd.concat(dfs_processados, ignore_index=True)
     df_final = df_final.drop(columns=['CEP_MATH'], errors='ignore')
+    
+    # Organiza a exibição: Origem e Geografia na frente, Prazos logo depois
+    cols_frente = [col_origem, 'CEPINC', 'CEPFIM', 'ESTADO', 'CIDADE']
+    cols_frente = [c for c in cols_frente if c in df_final.columns]
+    resto = [c for c in df_final.columns if c not in cols_frente]
+    df_final = df_final[cols_frente + resto]
+    
     return df_final
+
 
 def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, hora_coleta, regra_prazo, servico_sinclog):
     drive_service, _ = autenticar_robo()
