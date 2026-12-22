@@ -143,7 +143,6 @@ def carregar_bases_referencia():
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
     xls_3p = pd.ExcelFile(fh_3p)
     
-    # Aba 3P exata
     aba_alvo = next((aba for aba in xls_3p.sheet_names if 'TABELA GRUPO 3P' in aba.upper() or '3P' in aba.upper() or 'ABRANG' in aba.upper()), xls_3p.sheet_names[0])
     
     fh_3p.seek(0)
@@ -211,17 +210,14 @@ def localizar_cabecalho(df_temp):
 def carregar_malhas_vivas():
     drive_service, gc_client = autenticar_robo()
     
-    # RADAR DE ABAS SNIPER (Usando os nomes exatos passados por você)
     def achar_aba_alvo_nomes(nomes_abas):
         abas_limpas = [aba for aba in nomes_abas if not any(x in aba.upper() for x in ['EXCLU', 'INCLU', 'TROCA', 'RESPOSTAS'])]
         
-        # 1. Busca Direta pelos Nomes Oficiais
         for aba in abas_limpas:
             t = aba.upper()
             if 'MAGALOG ATUALIZADA' in t or 'TABELA GRUPO 1P' in t or 'TABELA GRUPO 3P' in t:
                 return aba
                 
-        # 2. Busca Genérica caso alguém altere o nome no futuro
         for aba in abas_limpas:
             t = aba.upper()
             if 'ABRANG' in t or 'TABELA' in t or '3P' in t or '1P' in t:
@@ -267,6 +263,7 @@ def carregar_malhas_vivas():
             df = df[df['CEPINC'].astype(str).str.strip() != '']
             df = df[df['CEPINC'].astype(str).str.upper() != 'NONE']
             
+        # Compressão extrema para Big Data RAM
         for col in df.columns:
             if df[col].dtype == 'object' and df[col].nunique() < 1000:
                 df[col] = df[col].astype('category')
@@ -279,53 +276,73 @@ def carregar_malhas_vivas():
     
     return df_lm, df_1p, df_3p
 
-def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_col_cepinc='CEPINC'):
-    
+
+# -------------------------------------------------------------------------
+# NOVO MOTOR CHUNK_SYNC: Preserva exclusividades do 1P e roda sem OOM Killer
+# -------------------------------------------------------------------------
+def processar_origem_chunk(df_lm_nova, df_base_antiga, col_origem, nome_col_cepinc='CEPINC'):
+    """
+    Processa a base original (1P ou 3P) como ESQUELETO PRINCIPAL, herdando
+    todas as faixas e colunas originais, e aponta para a LM apenas para
+    ajustar os limites de CEPINC e CEPFIM via intersecção (Merge Asof invertido).
+    Gera o Excel em lote (Chunk) para economizar RAM.
+    """
     df_lm_nova['CEP_MATH'] = pd.to_numeric(df_lm_nova[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
     df_base_antiga['CEP_MATH'] = pd.to_numeric(df_base_antiga[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
     
     df_lm_nova = df_lm_nova.sort_values('CEP_MATH')
     df_base_antiga = df_base_antiga.sort_values('CEP_MATH')
     
-    # A LM dita EXCLUSIVAMENTE os ranges de CEP. Todo o resto vem original do 1P/3P.
-    colunas_geo_lm = ['CEPINC', 'CEPFIM', 'CEP_MATH']
-                      
-    cols_lm_validas = [c for c in colunas_geo_lm if c in df_lm_nova.columns]
-    df_lm_enxuta = df_lm_nova[cols_lm_validas].copy()
-    
-    dfs_processados = []
-    origens = df_base_antiga[col_origem].unique()
-    
-    for origem in origens:
-        if pd.isna(origem): continue
+    # Prepara o arquivo Excel intermediário para não estourar a memória
+    output_buffer = io.BytesIO()
+    with pd.ExcelWriter(output_buffer, engine='openpyxl') as writer:
         
-        df_origem_filtrada = df_base_antiga[df_base_antiga[col_origem] == origem].copy()
+        origens = df_base_antiga[col_origem].unique()
+        primeiro_chunk = True
         
-        # Remove apenas CEPINC e CEPFIM antigos da base de 1P/3P. (Mantém Geocom, Riscos, Prazos da origem)
-        colunas_para_dropar = [c for c in colunas_geo_lm if c in df_origem_filtrada.columns and c != 'CEP_MATH']
-        df_origem_limpa = df_origem_filtrada.drop(columns=colunas_para_dropar, errors='ignore')
-        
-        df_merged = pd.merge_asof(
-            df_lm_enxuta,
-            df_origem_limpa,
-            on='CEP_MATH',
-            direction='backward'
-        )
-        
-        df_merged[col_origem] = origem
-        dfs_processados.append(df_merged)
-        
-    df_final = pd.concat(dfs_processados, ignore_index=True)
-    df_final = df_final.drop(columns=['CEP_MATH'], errors='ignore')
-    
-    cols_frente = [col_origem, 'CEPINC', 'CEPFIM', 'ESTADO', 'CIDADE']
-    cols_frente = [c for c in cols_frente if c in df_final.columns]
-    resto = [c for c in df_final.columns if c not in cols_frente]
-    df_final = df_final[cols_frente + resto]
-    
-    gc.collect()
-    
-    return df_final
+        for origem in origens:
+            if pd.isna(origem): continue
+            
+            # Filtra a origem e mantém TODAS as colunas originais dela (inclusive as exclusivas do 1P)
+            df_origem_filtrada = df_base_antiga[df_base_antiga[col_origem] == origem].copy()
+            
+            # O Merge Asof Invertido: 
+            # Mantemos o esqueleto da origem (esquerda) e puxamos da LM (direita)
+            # apenas para ver se a LM dita um novo "CEPINC" ou "CEPFIM" para aquela faixa
+            df_chunk = pd.merge_asof(
+                df_origem_filtrada, 
+                df_lm_nova[['CEP_MATH', 'CEPINC', 'CEPFIM']], 
+                on='CEP_MATH', 
+                direction='nearest', # Acha a faixa mais aderente
+                suffixes=('_ORIG', '')
+            )
+            
+            # Se a LM tem um CEP atualizado para a faixa, ele substitui
+            if 'CEPINC' in df_chunk.columns and 'CEPINC_ORIG' in df_chunk.columns:
+                df_chunk['CEPINC'] = df_chunk['CEPINC'].fillna(df_chunk['CEPINC_ORIG'])
+                df_chunk['CEPFIM'] = df_chunk['CEPFIM'].fillna(df_chunk['CEPFIM_ORIG'])
+                df_chunk = df_chunk.drop(columns=['CEPINC_ORIG', 'CEPFIM_ORIG', 'CEP_MATH'], errors='ignore')
+            else:
+                df_chunk = df_chunk.drop(columns=['CEP_MATH'], errors='ignore')
+                
+            # Salva o chunk dentro do Excel
+            df_chunk.to_excel(
+                writer, 
+                index=False, 
+                sheet_name='MALHA_ATUALIZADA', 
+                startrow=writer.sheets['MALHA_ATUALIZADA'].max_row if not primeiro_chunk else 0,
+                header=primeiro_chunk
+            )
+            
+            primeiro_chunk = False
+            
+            # Força limpeza brutal de RAM a cada origem lida
+            del df_origem_filtrada
+            del df_chunk
+            gc.collect()
+
+    output_buffer.seek(0)
+    return output_buffer
 
 
 def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, hora_coleta, regra_prazo, servico_sinclog):
@@ -942,7 +959,6 @@ with tab_geocom:
 with tab_quebra:
     st.write("Sincronize as alterações (quebras) de faixa de CEP feitas na LM para as planilhas de 1P e 3P automaticamente.")
     
-    # === A MÁGICA DO SESSION STATE ===
     if 'analisar_malhas_clicado' not in st.session_state:
         st.session_state.analisar_malhas_clicado = False
         
@@ -972,18 +988,10 @@ with tab_quebra:
                 if st.button("⚡ Executar Intersecção e Gerar Arquivos"):
                     with st.spinner("Multiplicando origens e herdando prazos... Isso pode levar alguns segundos..."):
                         
-                        df_1p_novo = sincronizar_malha_por_origem(df_lm, df_1p, col_origem=col_origem_1p)
-                        df_3p_novo = sincronizar_malha_por_origem(df_lm, df_3p, col_origem=col_origem_3p)
+                        out_1p = processar_origem_chunk(df_lm, df_1p, col_origem=col_origem_1p)
+                        out_3p = processar_origem_chunk(df_lm, df_3p, col_origem=col_origem_3p)
                         
                         st.success("✅ Malhas processadas com sucesso! Arquivos em memória gerados, suas planilhas originais NÃO foram tocadas.")
-                        
-                        out_1p = io.BytesIO()
-                        df_1p_novo.to_excel(out_1p, index=False, engine='openpyxl')
-                        out_1p.seek(0)
-                        
-                        out_3p = io.BytesIO()
-                        df_3p_novo.to_excel(out_3p, index=False, engine='openpyxl')
-                        out_3p.seek(0)
                         
                         c1, c2 = st.columns(2)
                         c1.download_button("⬇️ Baixar 1P Sincronizado", data=out_1p, file_name="1P_ATUALIZADO.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
