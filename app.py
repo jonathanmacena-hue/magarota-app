@@ -71,12 +71,13 @@ COORD_ESTADOS = {
     'AM': [-3.11, -60.02], 'AP': [0.03, -51.06], 'RR': [2.82, -60.67],
     'RO': [-8.76, -63.90], 'AC': [-9.97, -67.82], 'TO': [-10.18, -48.33]
 }
-
 TODAS_UFS = sorted(list(COORD_ESTADOS.keys()))
 
 # ==========================================
 # 2. IDs DO GOOGLE DRIVE 
 # ==========================================
+ID_MALHA_LM = '1Sk0yL49mz6aLBIMsUs7WvsdwwNpVBVU8h0BtdpcTsHM'
+ID_MALHA_1P = '1X461OfoSeo6jNL1ycA7qxBRv1iXXkVz-'
 ID_MALHA_3P = '1UsSEmgORkGXEl_SXLTMeseYh4koIH3Jy'
 ID_LISTA_FILIAIS = '1pnFQPsfy1sJVFm04SmNmBtdXM-62Fcfgy8auj2q_Bg8'
 ID_TEMPLATE_COM = '19mtJ7SD0urLs8Bw-UOCvloTDpBCfBUig'
@@ -85,7 +86,6 @@ ID_PASTA_COMERCIAL_SAIDA = '1zkWgwXiGi2TMk4WzAl_lm84kwkmskuZ4'
 ID_PASTA_SINCLOG_SAIDA = '1SYoBmqKIm7KlqBC6E1lnoGOe2qo0Y4du'
 ID_PASTA_MIKA_ANALISE = '1H7bW0xe2y9FFrEYlU6jNNBGj76iK7LpG'
 ID_PASTA_CONSOLIDADO_SAIDA = '15T9SvU7p0fBE5QRkdVVHl1x0zsT4n-OI' 
-
 PALAVRAS_IGNORAR = ['INTELIPOST', 'BRUDAM', 'ALLPOSTAL', 'SHIPPIFY', 'VTEX', 'SAMSUNG']
 COLUNAS_LIXO = ['PRAZO TOTAL HBHZ', 'PRAZO TOTAL JDF', 'PRAZO TOTAL VSA', 'CEPINI', 'UF', 'UNIDADE ENTREGADORA', 'INTERIORIZACAO', 'CLASSIFICACAO DO RISCO', 'DESCRICAO', 'REGIAO TARIFARIA', 'PRAZO ENTREGA', 'PRAZO COLETA', 'PRAZO DEVOLUCAO', 'PRAZO ENTREGA ULT. MILHA', 'AREA DE RISCO?', 'RISCO EXCEPCIONAL?', 'UNIDADE FATURAMENTO', 'UNIDADE DEVOLUCAO']
 
@@ -124,6 +124,7 @@ def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
         arqs_raiz = drive_service.files().list(q=query_arq, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
         for a in arqs_raiz: arquivos_encontrados.append({'pasta': 'Raiz', 'id': a['id'], 'nome': a['name']})
     except: pass
+    
     query_pastas = f"'{id_pasta_mae}' in parents and mimeType='application/vnd.google-apps.folder' and trashed=false"
     try:
         pastas = drive_service.files().list(q=query_pastas, fields="files(id, name)", supportsAllDrives=True, includeItemsFromAllDrives=True).execute().get('files', [])
@@ -163,6 +164,27 @@ def carregar_bases_referencia():
         
     return df_3p, df_coleta, df_depara
 
+@st.cache_data(ttl=600, show_spinner=False)
+def carregar_malhas_vivas():
+    drive_service, _ = autenticar_robo()
+    
+    # Baixa 1P
+    fh_1p = download_bulletproof(drive_service, ID_MALHA_1P)
+    df_1p = pd.read_excel(fh_1p)
+    df_1p.columns = [str(c).strip().upper() for c in df_1p.columns]
+    
+    # Baixa 3P
+    fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
+    df_3p = pd.read_excel(fh_3p)
+    df_3p.columns = [str(c).strip().upper() for c in df_3p.columns]
+    
+    # Baixa LM
+    fh_lm = download_bulletproof(drive_service, ID_MALHA_LM)
+    df_lm = pd.read_excel(fh_lm)
+    df_lm.columns = [str(c).strip().upper() for c in df_lm.columns]
+    
+    return df_lm, df_1p, df_3p
+
 # ==========================================
 # 4. FUNÇÕES DE NEGÓCIO
 # ==========================================
@@ -196,6 +218,38 @@ def localizar_cabecalho(df_temp):
             return i
     return 0 
 
+def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_col_cepinc='CEPINC'):
+    df_lm_nova['CEP_MATH'] = pd.to_numeric(df_lm_nova[nome_col_cepinc], errors='coerce').fillna(0)
+    df_base_antiga['CEP_MATH'] = pd.to_numeric(df_base_antiga[nome_col_cepinc], errors='coerce').fillna(0)
+    
+    df_lm_nova = df_lm_nova.sort_values('CEP_MATH')
+    df_base_antiga = df_base_antiga.sort_values('CEP_MATH')
+    
+    dfs_processados = []
+    
+    origens = df_base_antiga[col_origem].unique()
+    for origem in origens:
+        if pd.isna(origem): continue
+        
+        df_origem_filtrada = df_base_antiga[df_base_antiga[col_origem] == origem].copy()
+        
+        colunas_para_dropar = [c for c in ['CEPINC', 'CEPFIM', 'ESTADO', 'CIDADE', 'IBGE', 'TIPO DE LOCALIDADE'] if c in df_origem_filtrada.columns]
+        df_origem_limpa = df_origem_filtrada.drop(columns=colunas_para_dropar, errors='ignore')
+        
+        df_merged = pd.merge_asof(
+            df_lm_nova,
+            df_origem_limpa,
+            on='CEP_MATH',
+            direction='backward'
+        )
+        
+        df_merged[col_origem] = origem
+        dfs_processados.append(df_merged)
+        
+    df_final = pd.concat(dfs_processados, ignore_index=True)
+    df_final = df_final.drop(columns=['CEP_MATH'], errors='ignore')
+    return df_final
+
 def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, hora_coleta, regra_prazo, servico_sinclog):
     drive_service, _ = autenticar_robo()
     df_3p, _, df_depara = carregar_bases_referencia()
@@ -210,7 +264,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     
     df_filtrado = df_3p[(df_3p['CD_CLEAN'] == cd_str) & (df_3p['BASE_CLEAN'] == base_str)].copy()
     if df_filtrado.empty: return False, f"❌ CD '{cd_str}' e Base '{base_str}' não encontrados na Malha 3P."
-
+    
     col_prazo = next((c for c in df_filtrado.columns if 'PRAZO' in c), 'PRAZO')
     col_cepinc = next((c for c in df_filtrado.columns if 'CEP' in c and 'INC' in c), 'CEPINC')
     col_cepfim = next((c for c in df_filtrado.columns if 'CEP' in c and 'FIM' in c), 'CEPFIM')
@@ -221,11 +275,11 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     col_ibge = next((c for c in df_filtrado.columns if 'IBGE' in c), 'IBGE')
     col_risco_sin = next((c for c in df_filtrado.columns if 'RISCO' in c and 'SINC' in c), 'CLASSIFICAÇÃO DE RISCO SINCLOG')
     col_risco_atu = next((c for c in df_filtrado.columns if 'RISCO' in c and 'ATUAL' in c), next((c for c in df_filtrado.columns if 'RISCO' in c and 'SINC' not in c), 'CLASSIFICAÇÃO DE RISCO ATUAL'))
-
+    
     df_filtrado['PRAZO_CALC'] = pd.to_numeric(df_filtrado.get(col_prazo, 0), errors='coerce').fillna(0)
     if str(regra_prazo) == '1' or '1' in str(regra_prazo): df_filtrado['PRAZO_CALC'] += 1
     df_filtrado['PRAZO_COLETA_CALC'] = df_filtrado['PRAZO_CALC'] * 2
-
+    
     uni_fat, uni_dev = "", ""
     if not df_depara.empty:
         col_uf = next((c for c in df_depara.columns if 'ESTADO' in c or 'UF' in c), None)
@@ -236,14 +290,14 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
             if not linha_depara.empty:
                 uni_fat = str(linha_depara.iloc[0][col_fat]).strip()
                 if col_dev: uni_dev = str(linha_depara.iloc[0][col_dev]).strip()
-
-    nome_seguro = re.sub(r'[\\/*?:"<>|]', "-", f"{cliente.strip()} - {base_str}")
-
+                
+    nome_seguro = re.sub(r'[\\/\*?:"<>|]', "-", f"{cliente.strip()} - {base_str}")
     fh_com = download_bulletproof(drive_service, ID_TEMPLATE_COM)
     wb_com = openpyxl.load_workbook(fh_com)
     ws_req = wb_com['REQUISITOS_COLETA']
     ws_req['A2'], ws_req['B2'], ws_req['C2'], ws_req['D2'], ws_req['E2'] = "NOVA", cliente, cidade_origem, hora_coleta, base_origem
     ws_abr = wb_com['Abrangencia']
+    
     for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
         ws_abr.cell(row=idx, column=1, value=cidade_origem)
         ws_abr.cell(row=idx, column=2, value=cliente)
@@ -264,7 +318,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     media_com = MediaFileUpload(nome_arq_com, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     drive_service.files().create(body={'name': nome_arq_com, 'parents': [ID_PASTA_COMERCIAL_SAIDA]}, media_body=media_com, supportsAllDrives=True).execute()
     os.remove(nome_arq_com)
-
+    
     fh_sin = download_bulletproof(drive_service, ID_TEMPLATE_SINCLOG)
     wb_sin = openpyxl.load_workbook(fh_sin)
     ws_sin = wb_sin.active
@@ -277,7 +331,7 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
             if 'FATURAMENTO' in v_up: col_unifat_sin = c
             elif 'DEVOLU' in v_up: col_unidev_sin = c
             elif 'SERVI' in v_up: col_servico_sin = c
-
+            
     for idx, row in enumerate(df_filtrado.to_dict('records'), start=2):
         ws_sin.cell(row=idx, column=1, value=formatar_cep(row.get(col_cepinc)))
         ws_sin.cell(row=idx, column=2, value=formatar_cep(row.get(col_cepfim)))
@@ -298,7 +352,6 @@ def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, ho
     media_sin = MediaFileUpload(nome_arq_sin, mimetype='application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
     drive_service.files().create(body={'name': nome_arq_sin, 'parents': [ID_PASTA_SINCLOG_SAIDA]}, media_body=media_sin, supportsAllDrives=True).execute()
     os.remove(nome_arq_sin)
-
     return True, f"✅ Tabelas Comercial e Sinclog do cliente **{cliente}** geradas!"
 
 # ==========================================
@@ -331,13 +384,11 @@ with st.sidebar:
                         genai.configure(api_key=chave_gemini)
                         history = [{"role": m["role"] if m["role"] == "user" else "model", "parts": [m["content"]]} for m in st.session_state.messages[:-1]]
                         
-                        # 🎯 CAÇADOR DEFINITIVO DE MODELOS (BLINDADO CONTRA O ERRO DE TTS)
                         modelo_escolhido = None
                         try:
                             for m in genai.list_models():
                                 if 'generateContent' in m.supported_generation_methods:
                                     nome = m.name.lower()
-                                    # EXCLUI os modelos de áudio, imagem e experimentais
                                     if 'tts' not in nome and 'vision' not in nome and 'embedding' not in nome:
                                         if 'flash' in nome and 'preview' not in nome:
                                             modelo_escolhido = m.name
@@ -375,13 +426,14 @@ st.markdown("""
 <br>
 """, unsafe_allow_html=True)
 
-# 🎯 AS 4 ABAS ESTÃO DE VOLTA: Agora com o GEOCOM!
-tab_inicio, tab_gerador, tab_auditoria, tab_consolidado, tab_geocom = st.tabs([
+# 🎯 AS 6 ABAS AGORA INCLUEM A QUEBRA DE MALHA
+tab_inicio, tab_gerador, tab_auditoria, tab_consolidado, tab_geocom, tab_quebra = st.tabs([
     "🏠 Tela Inicial", 
     "📦 1. Gerador de Propostas", 
     "🔍 2. Auditoria de Arquivos", 
     "📊 3. Super Consolidador",
-    "🎯 4. Pareamento GEOCOM"
+    "🎯 4. Pareamento GEOCOM",
+    "✂️ 5. Quebra de Malha (Live)"
 ])
 
 # ----------------------------------------
@@ -418,7 +470,6 @@ with tab_gerador:
                 lista_cds = sorted(cds_unicos, key=lambda x: int(x) if x.isdigit() else 999999)
     
     tab_ind, tab_lote = st.tabs(["👤 Geração Individual", "📂 Geração em Lote"])
-
     with tab_ind:
         colA, colB, colC = st.columns(3)
         
@@ -468,7 +519,7 @@ with tab_gerador:
                 except Exception as e: 
                     progress_container.empty()
                     st.error(f"❌ Erro Crítico: {e}")
-
+                    
     with tab_lote:
         st.info("Preencha a planilha modelo e faça upload para processamento em lote.")
         df_modelo = pd.DataFrame(columns=['Cliente', 'CD Origem', 'Origem 3P', 'UF Origem', 'Cidade Origem', 'Hora Coleta', 'Regra', 'Servico Sinclog'])
@@ -693,9 +744,8 @@ with tab_consolidado:
                     df_ranking.rename(columns={'faixas': 'Qtd de Faixas'}, inplace=True)
                     st.dataframe(df_ranking, hide_index=True, use_container_width=True)
 
-
 # ----------------------------------------
-# MÓDULO 4: PAREAMENTO GEOCOM (NOVA ABA)
+# MÓDULO 4: PAREAMENTO GEOCOM
 # ----------------------------------------
 with tab_geocom:
     st.write("Resolva buracos na malha fazendo o cruzamento de CEPs para descobrir a GEOCOM exata ou o vizinho mais próximo.")
@@ -808,3 +858,60 @@ with tab_geocom:
                     st.error(f"❌ Erro ao processar os arquivos: {e}")
         else:
             st.warning("⚠️ Você precisa anexar os DOIS arquivos (Alvo e Referência) para iniciar o cruzamento.")
+
+# ----------------------------------------
+# MÓDULO 5: QUEBRA DE MALHA (LIVE LM -> 1P/3P)
+# ----------------------------------------
+with tab_quebra:
+    st.write("Sincronize as alterações (quebras) de faixa de CEP feitas na LM para as planilhas de 1P e 3P automaticamente.")
+    
+    if st.button("🔄 Conectar e Analisar Malhas (LM vs 1P/3P)", type="primary"):
+        progress_container = st.empty()
+        progress_container.markdown(animacao_caminhao(20, "Conectando ao Google Sheets e baixando malhas..."), unsafe_allow_html=True)
+        
+        try:
+            df_lm, df_1p, df_3p = carregar_malhas_vivas()
+            progress_container.markdown(animacao_caminhao(60, "Calculando intersecção de CEPs (Diff)..."), unsafe_allow_html=True)
+            
+            # Checagem rápida de diferença de linhas base (LM costuma ditar o tamanho padrão)
+            linhas_lm = len(df_lm)
+            
+            # Encontrando o nome das colunas de Origem
+            col_origem_1p = next((c for c in df_1p.columns if 'ORIGEM CD' in c), 'ORIGEM CD')
+            col_origem_3p = next((c for c in df_3p.columns if 'ORIGEM' in c), 'ORIGEM')
+            
+            # Conta quantas faixas base cada um tem usando uma origem de amostra
+            amostra_1p = df_1p[df_1p[col_origem_1p] == df_1p[col_origem_1p].iloc[0]]
+            linhas_amostra_1p = len(amostra_1p)
+            
+            progress_container.empty()
+            
+            if linhas_lm != linhas_amostra_1p:
+                st.warning(f"⚠️ **Diferença Encontrada!** A planilha LM possui **{linhas_lm}** faixas base, enquanto a amostra do 1P/3P possui **{linhas_amostra_1p}**. Deseja sincronizar e aplicar a herança de SLAs?")
+                
+                if st.button("⚡ Executar Intersecção e Gerar Arquivos"):
+                    with st.spinner("Multiplicando origens e herdando prazos... Isso pode levar alguns segundos..."):
+                        
+                        df_1p_novo = sincronizar_malha_por_origem(df_lm, df_1p, col_origem=col_origem_1p)
+                        df_3p_novo = sincronizar_malha_por_origem(df_lm, df_3p, col_origem=col_origem_3p)
+                        
+                        st.success("✅ Malhas processadas com sucesso! Prazos das origens (Fintrans, Transporte, etc.) preservados perfeitamente.")
+                        
+                        # Conversão para Excel em Memória para Download
+                        out_1p = io.BytesIO()
+                        df_1p_novo.to_excel(out_1p, index=False, engine='openpyxl')
+                        out_1p.seek(0)
+                        
+                        out_3p = io.BytesIO()
+                        df_3p_novo.to_excel(out_3p, index=False, engine='openpyxl')
+                        out_3p.seek(0)
+                        
+                        c1, c2 = st.columns(2)
+                        c1.download_button("⬇️ Baixar 1P Sincronizado", data=out_1p, file_name="1P_ATUALIZADO.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
+                        c2.download_button("⬇️ Baixar 3P Sincronizado", data=out_3p, file_name="3P_ATUALIZADO.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
+            else:
+                st.info("✅ Tudo Sincronizado! A LM, 1P e 3P estão com a mesma quantidade de quebras de CEP no momento.")
+                
+        except Exception as e:
+            progress_container.empty()
+            st.error(f"❌ Ocorreu um erro ao processar as malhas: {e}")
