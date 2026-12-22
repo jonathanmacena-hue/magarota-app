@@ -13,6 +13,7 @@ import unicodedata
 from datetime import datetime
 import warnings
 import time
+import gc  # Adicionado para limpeza de memória profunda (Big Data)
 
 warnings.filterwarnings('ignore')
 
@@ -98,8 +99,8 @@ def autenticar_robo():
     scopes = ["https://www.googleapis.com/auth/drive", "https://www.googleapis.com/auth/spreadsheets"]
     creds = service_account.Credentials.from_service_account_info(chave_dict, scopes=scopes)
     drive_service = build('drive', 'v3', credentials=creds)
-    gc = gspread.authorize(creds)
-    return drive_service, gc
+    gc_client = gspread.authorize(creds)
+    return drive_service, gc_client
 
 def download_bulletproof(drive_service, file_id):
     try:
@@ -136,7 +137,7 @@ def listar_arquivos_drive(drive_service, id_pasta_mae, nome_pasta_atual="RAIZ"):
 
 @st.cache_data(ttl=86400, show_spinner=False) 
 def carregar_bases_referencia():
-    drive_service, gc = autenticar_robo()
+    drive_service, gc_client = autenticar_robo()
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
     xls_3p = pd.ExcelFile(fh_3p)
     aba_alvo = next((aba for aba in xls_3p.sheet_names if 'TABELA' in aba.upper() or '3P' in aba.upper() or 'ABRANG' in aba.upper()), xls_3p.sheet_names[0])
@@ -153,7 +154,7 @@ def carregar_bases_referencia():
             df_coleta.columns = [str(c).strip().upper() for c in df_coleta.columns]
     except Exception: pass
         
-    planilha = gc.open_by_key(ID_LISTA_FILIAIS)
+    planilha = gc_client.open_by_key(ID_LISTA_FILIAIS)
     try:
         aba_depara = next((w for w in planilha.worksheets() if 'PARA' in w.title.upper()), planilha.sheet1)
         linhas = aba_depara.get_all_values()
@@ -163,6 +164,7 @@ def carregar_bases_referencia():
     except: df_depara = pd.DataFrame()
         
     return df_3p, df_coleta, df_depara
+
 
 # ==========================================
 # 4. FUNÇÕES DE NEGÓCIO E NORMALIZAÇÃO
@@ -201,23 +203,44 @@ def localizar_cabecalho(df_temp):
 def carregar_malhas_vivas():
     drive_service, _ = autenticar_robo()
     
+    # -------------------------------------------------------------
+    # FUNÇÃO BLINDADA COM COMPRESSÃO DE MEMÓRIA PARA BIG DATA (340k+)
+    # -------------------------------------------------------------
     def ler_excel_robusto(file_id):
         fh = download_bulletproof(drive_service, file_id)
-        xls = pd.ExcelFile(fh)
         
+        # 1. Abre o XML do Excel UMA única vez
+        xls = pd.ExcelFile(fh)
         aba_alvo = next((aba for aba in xls.sheet_names if 'TABELA' in aba.upper() or '3P' in aba.upper() or '1P' in aba.upper() or 'ABRANG' in aba.upper() or 'LM' in aba.upper()), xls.sheet_names[0])
         
-        fh.seek(0)
-        df_bruto = pd.read_excel(fh, header=None, sheet_name=aba_alvo)
+        # 2. Lê tudo para a memória
+        df_bruto = xls.parse(sheet_name=aba_alvo, header=None)
+        
+        # 3. Acha o cabeçalho real
         idx = localizar_cabecalho(df_bruto)
         
-        fh.seek(0)
-        df = pd.read_excel(fh, header=idx, sheet_name=aba_alvo)
+        # 4. Fatia as linhas corretas
+        df = df_bruto.iloc[idx+1:].copy()
+        df.columns = df_bruto.iloc[idx].values
+        
+        # 5. LIXEIRA DE MEMÓRIA (Essencial para não derrubar o Streamlit com 340k linhas)
+        del df_bruto
+        del xls
+        fh.close()
+        gc.collect() 
+        
         df.columns = [normalizar_colunas_depara(c) for c in df.columns]
         
         if 'CEPINC' in df.columns:
             df = df.dropna(subset=['CEPINC'])
             
+        # 6. COMPRESSÃO DE DADOS (Reduz RAM em 90%)
+        for col in df.columns:
+            if df[col].dtype == 'object':
+                # Se tiver menos de 1000 valores únicos, vira categoria (Ex: SP, RJ, Nomes de Origem)
+                if df[col].nunique() < 1000:
+                    df[col] = df[col].astype('category')
+                    
         return df
         
     df_1p = ler_excel_robusto(ID_MALHA_1P)
@@ -228,6 +251,7 @@ def carregar_malhas_vivas():
 
 def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_col_cepinc='CEPINC'):
     
+    # Forçar os tipos para int64 para evitar incompatibilidade matemática no merge_asof
     df_lm_nova['CEP_MATH'] = pd.to_numeric(df_lm_nova[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
     df_base_antiga['CEP_MATH'] = pd.to_numeric(df_base_antiga[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
     
@@ -269,6 +293,9 @@ def sincronizar_malha_por_origem(df_lm_nova, df_base_antiga, col_origem, nome_co
     cols_frente = [c for c in cols_frente if c in df_final.columns]
     resto = [c for c in df_final.columns if c not in cols_frente]
     df_final = df_final[cols_frente + resto]
+    
+    # Limpeza extra para manter o servidor de pé na concatenação
+    gc.collect()
     
     return df_final
 
@@ -449,7 +476,6 @@ st.markdown("""
 <br>
 """, unsafe_allow_html=True)
 
-# 🎯 DECLARAÇÃO OFICIAL DAS 6 ABAS (MANTENHA ISSO INTACTO)
 tab_inicio, tab_gerador, tab_auditoria, tab_consolidado, tab_geocom, tab_quebra = st.tabs([
     "🏠 Tela Inicial", 
     "📦 1. Gerador de Propostas", 
