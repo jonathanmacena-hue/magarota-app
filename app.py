@@ -251,20 +251,15 @@ def carregar_malhas_vivas():
         idx = localizar_cabecalho(df_bruto)
         df = df_bruto.iloc[idx+1:].copy()
         
-        # Tirando a "fotografia" da ordem e dos nomes originais
         colunas_originais = df_bruto.iloc[idx].values.tolist()
         df.columns = colunas_originais
         
-        # Criando um dicionário reverso para restaurar os nomes no final (Padrão -> Original)
         mapa_reverso = {normalizar_colunas_depara(c): c for c in colunas_originais}
-        
-        # Removendo colunas vazias duplicadas para garantir o dicionário
         ordem_exata = list(dict.fromkeys(colunas_originais))
         
         del df_bruto
         gc.collect() 
         
-        # Normaliza internamente para a matemática funcionar
         df.columns = [normalizar_colunas_depara(c) for c in df.columns]
         df = df.loc[:, ~df.columns.duplicated()].copy()
         
@@ -277,7 +272,6 @@ def carregar_malhas_vivas():
             if df[col].dtype == 'object' and df[col].nunique() < 1000:
                 df[col] = df[col].astype('category')
                 
-        # Devolvemos o df junto com sua "fotografia" original
         return df, ordem_exata, mapa_reverso
         
     df_1p, ordem_1p, mapa_1p = ler_excel_robusto(ID_MALHA_1P)
@@ -288,64 +282,69 @@ def carregar_malhas_vivas():
 
 
 # -------------------------------------------------------------------------
-# NOVO MOTOR CHUNK_SYNC: Preserva Exclusividades, Formatos e Ordem Original
+# NOVO MOTOR CHUNK_SYNC: Limpador de Regex, Ordem Alfabética e LM no Controle
 # -------------------------------------------------------------------------
 def processar_origem_chunk(df_lm_nova, df_base_antiga, col_origem, cols_originais, mapa_reverso, nome_col_cepinc='CEPINC'):
     
-    # 1. Garante a matemática (int64)
-    df_lm_nova['CEP_MATH'] = pd.to_numeric(df_lm_nova[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
-    df_base_antiga['CEP_MATH'] = pd.to_numeric(df_base_antiga[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
+    # 1. Filtro Regex anti-traços (Impede que '01000-000' vire erro e mate o cálculo)
+    df_lm_nova['CEP_MATH'] = pd.to_numeric(df_lm_nova[nome_col_cepinc].astype(str).str.replace(r'\D', '', regex=True), errors='coerce').fillna(0).astype('int64')
+    df_base_antiga['CEP_MATH'] = pd.to_numeric(df_base_antiga[nome_col_cepinc].astype(str).str.replace(r'\D', '', regex=True), errors='coerce').fillna(0).astype('int64')
     
-    df_lm_nova = df_lm_nova.sort_values('CEP_MATH')
+    # 2. A LM dita a quantidade de linhas e as quebras (Esqueleto principal)
+    df_lm_esqueleto = df_lm_nova[['CEP_MATH', 'CEPINC', 'CEPFIM']].copy()
+    df_lm_esqueleto = df_lm_esqueleto.sort_values('CEP_MATH')
+    
     df_base_antiga = df_base_antiga.sort_values('CEP_MATH')
-    
-    # 2. Pega APENAS os CEPs da LM, todo o resto será herdado do 1P/3P
-    df_lm_enxuta = df_lm_nova[['CEP_MATH', 'CEPINC', 'CEPFIM']].copy()
     
     output_buffer = io.BytesIO()
     with pd.ExcelWriter(output_buffer, engine='openpyxl') as writer:
         
-        origens = df_base_antiga[col_origem].unique()
+        # O usuário pediu classificado por Origem, então ordenamos o array alfabeticamente
+        origens = sorted([o for o in df_base_antiga[col_origem].unique() if pd.notna(o)])
         primeiro_chunk = True
         
+        # Pega o nome original exato da coluna de CEP Inicial da malha (ex: 'CEP INICIAL' ou 'CEPINC')
+        nome_original_cepinc = mapa_reverso.get('CEPINC', 'CEPINC')
+        
         for origem in origens:
-            if pd.isna(origem): continue
-            
             df_origem_filtrada = df_base_antiga[df_base_antiga[col_origem] == origem].copy()
             
-            # Cruzamento Inteligente: Traz os CEPs novos da LM para a linha correspondente do 1P/3P
+            # Limpa colunas de CEP da base antiga para não colidirem com os novos CEPs ditados pela LM
+            cols_to_drop = [c for c in ['CEPINC', 'CEPFIM'] if c in df_origem_filtrada.columns]
+            df_origem_limpa = df_origem_filtrada.drop(columns=cols_to_drop, errors='ignore')
+            
+            # Remove duplicatas matemáticas para o merge_asof fluir perfeito
+            df_origem_limpa = df_origem_limpa.drop_duplicates(subset=['CEP_MATH'], keep='last')
+            
+            # MERGE ASOF CORRETO: Esquerda (LM) puxando os valores e exclusividades do 1P/3P (Direita)
             df_chunk = pd.merge_asof(
-                df_origem_filtrada, 
-                df_lm_enxuta, 
+                df_lm_esqueleto, 
+                df_origem_limpa, 
                 on='CEP_MATH', 
-                direction='nearest', 
-                suffixes=('_ORIG', '')
+                direction='backward'
             )
             
-            # Atualiza os limites de CEP
-            if 'CEPINC' in df_chunk.columns and 'CEPINC_ORIG' in df_chunk.columns:
-                df_chunk['CEPINC'] = df_chunk['CEPINC'].fillna(df_chunk['CEPINC_ORIG'])
-                df_chunk['CEPFIM'] = df_chunk['CEPFIM'].fillna(df_chunk['CEPFIM_ORIG'])
-                df_chunk = df_chunk.drop(columns=['CEPINC_ORIG', 'CEPFIM_ORIG', 'CEP_MATH'], errors='ignore')
-            else:
-                df_chunk = df_chunk.drop(columns=['CEP_MATH'], errors='ignore')
+            # Garante que a origem (CD) está preenchida após o cruzamento
+            df_chunk[col_origem] = origem
             
-            # ====================================================
-            # 3. RESTAURAÇÃO DE IDENTIDADE E FORMATAÇÃO (O SEGREDO)
-            # ====================================================
+            # Formata os CEPs bonitinhos com o traço novamente (00000-000)
+            df_chunk['CEPINC'] = df_chunk['CEPINC'].apply(formatar_cep)
+            df_chunk['CEPFIM'] = df_chunk['CEPFIM'].apply(formatar_cep)
             
-            # A. Formata os CEPs com zeros e traço (00000-000)
-            if 'CEPINC' in df_chunk.columns: df_chunk['CEPINC'] = df_chunk['CEPINC'].apply(formatar_cep)
-            if 'CEPFIM' in df_chunk.columns: df_chunk['CEPFIM'] = df_chunk['CEPFIM'].apply(formatar_cep)
+            # Apaga a coluna de cálculos matemáticos para não sujar sua tabela
+            df_chunk = df_chunk.drop(columns=['CEP_MATH'], errors='ignore')
             
-            # B. Renomeia os cabeçalhos de volta para os nomes exatos do arquivo original
+            # Devolve as colunas com a nomenclatura original e preserva os campos exclusivos
             df_chunk = df_chunk.rename(columns=mapa_reverso)
             
-            # C. Filtra e reordena as colunas para ficarem EXATAMENTE na ordem que você mandou
+            # O usuário pediu classificado por CEP Inicial dentro da Origem (Ordem exata)
+            if nome_original_cepinc in df_chunk.columns:
+                df_chunk = df_chunk.sort_values(by=nome_original_cepinc)
+                
+            # Filtra e reconstrói as colunas exatamente na mesma ordem em que o arquivo entrou
             colunas_finais = [c for c in cols_originais if c in df_chunk.columns]
             df_chunk = df_chunk[colunas_finais]
             
-            # Salva no arquivo fatiado
             df_chunk.to_excel(
                 writer, 
                 index=False, 
@@ -356,7 +355,9 @@ def processar_origem_chunk(df_lm_nova, df_base_antiga, col_origem, cols_originai
             
             primeiro_chunk = False
             
+            # Garbage Collector varrendo a sujeira da memória a cada iteração
             del df_origem_filtrada
+            del df_origem_limpa
             del df_chunk
             gc.collect()
 
@@ -980,11 +981,18 @@ with tab_quebra:
     
     if 'analisar_malhas_clicado' not in st.session_state:
         st.session_state.analisar_malhas_clicado = False
+    if 'arquivos_gerados' not in st.session_state:
+        st.session_state.arquivos_gerados = False
+    if 'buffer_1p' not in st.session_state:
+        st.session_state.buffer_1p = None
+    if 'buffer_3p' not in st.session_state:
+        st.session_state.buffer_3p = None
         
     if st.button("🔄 Conectar e Analisar Malhas (LM vs 1P/3P)", type="primary"):
         st.session_state.analisar_malhas_clicado = True
+        st.session_state.arquivos_gerados = False 
         
-    if st.session_state.analisar_malhas_clicado:
+    if st.session_state.analisar_malhas_clicado and not st.session_state.arquivos_gerados:
         progress_container = st.empty()
         progress_container.markdown(animacao_caminhao(20, "Conectando ao Google Sheets e baixando malhas..."), unsafe_allow_html=True)
         
@@ -1010,14 +1018,20 @@ with tab_quebra:
                         out_1p = processar_origem_chunk(df_lm, df_1p, col_origem=col_origem_1p, cols_originais=ordem_1p, mapa_reverso=mapa_1p)
                         out_3p = processar_origem_chunk(df_lm, df_3p, col_origem=col_origem_3p, cols_originais=ordem_3p, mapa_reverso=mapa_3p)
                         
-                        st.success("✅ Malhas processadas com sucesso! Arquivos em memória gerados, suas planilhas originais NÃO foram tocadas.")
+                        st.session_state.buffer_1p = out_1p
+                        st.session_state.buffer_3p = out_3p
+                        st.session_state.arquivos_gerados = True
                         
-                        c1, c2 = st.columns(2)
-                        c1.download_button("⬇️ Baixar 1P Sincronizado", data=out_1p, file_name="1P_ATUALIZADO.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
-                        c2.download_button("⬇️ Baixar 3P Sincronizado", data=out_3p, file_name="3P_ATUALIZADO.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
+                        st.rerun() 
             else:
                 st.info("✅ Tudo Sincronizado! A LM, 1P e 3P estão com a mesma quantidade de quebras de CEP no momento.")
                 
         except Exception as e:
             progress_container.empty()
             st.error(f"❌ Ocorreu um erro ao processar as malhas: {e}")
+            
+    if st.session_state.get('arquivos_gerados'):
+        st.success("✅ Malhas processadas com sucesso! Arquivos em memória gerados, suas planilhas originais NÃO foram tocadas.")
+        c1, c2 = st.columns(2)
+        c1.download_button("⬇️ Baixar 1P Sincronizado", data=st.session_state.buffer_1p, file_name="1P_ATUALIZADO.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
+        c2.download_button("⬇️ Baixar 3P Sincronizado", data=st.session_state.buffer_3p, file_name="3P_ATUALIZADO.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
