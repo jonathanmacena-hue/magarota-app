@@ -107,12 +107,14 @@ def autenticar_robo():
 def download_bulletproof(drive_service, file_id):
     file_info = drive_service.files().get(fileId=file_id, fields="mimeType", supportsAllDrives=True).execute()
     mime_type = file_info.get('mimeType', '')
+    
     fh = io.BytesIO()
     if 'google-apps' in mime_type:
         export_mime = 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         req = drive_service.files().export_media(fileId=file_id, mimeType=export_mime)
     else:
         req = drive_service.files().get_media(fileId=file_id, supportsAllDrives=True)
+        
     downloader = MediaIoBaseDownload(fh, req)
     done = False
     while not done:
@@ -142,7 +144,9 @@ def carregar_bases_referencia():
     drive_service, gc_client = autenticar_robo()
     fh_3p = download_bulletproof(drive_service, ID_MALHA_3P)
     xls_3p = pd.ExcelFile(fh_3p)
+    
     aba_alvo = next((aba for aba in xls_3p.sheet_names if 'TABELA GRUPO 3P' in aba.upper() or '3P' in aba.upper() or 'ABRANG' in aba.upper()), xls_3p.sheet_names[0])
+    
     fh_3p.seek(0)
     df_3p = pd.read_excel(fh_3p, sheet_name=aba_alvo)
     df_3p.columns = [str(c).strip().upper() for c in df_3p.columns]
@@ -184,35 +188,6 @@ def limpar_cep_matematico(valor):
     try: return int(v)
     except: return 0
 
-def fundir_intervalos(intervalos):
-    if not intervalos: return []
-    intervalos = sorted(intervalos, key=lambda x: x[0])
-    fundidos = [intervalos[0]]
-    for ini, fim in intervalos[1:]:
-        ult_ini, ult_fim = fundidos[-1]
-        if ini <= ult_fim + 1:
-            fundidos[-1] = (ult_ini, max(ult_fim, fim))
-        else:
-            fundidos.append((ini, fim))
-    return fundidos
-
-def subtrair_intervalos(r_ini, r_fim, intervalos_diretos):
-    remanescentes = [(r_ini, r_fim)]
-    for d_ini, d_fim in intervalos_diretos:
-        novos_rem = []
-        for seg_ini, seg_fim in remanescentes:
-            if d_fim < seg_ini or d_ini > seg_fim:
-                novos_rem.append((seg_ini, seg_fim))
-            else:
-                if seg_ini < d_ini:
-                    novos_rem.append((seg_ini, d_ini - 1))
-                if seg_fim > d_fim:
-                    novos_rem.append((d_fim + 1, seg_fim))
-        remanescentes = novos_rem
-        if not remanescentes:
-            break
-    return remanescentes
-
 def normalizar_texto_chave(t):
     if pd.isna(t): return ""
     t = str(t).upper().strip()
@@ -222,9 +197,11 @@ def normalizar_texto_chave(t):
 def normalizar_colunas_depara(nome_coluna):
     if pd.isna(nome_coluna): return "UNNAMED"
     t = normalizar_texto_chave(nome_coluna)
+    
     str_limpa = re.sub(r'[^A-Z]', '', t)
     if 'CEPIN' in str_limpa: return 'CEPINC'
     if 'CEPFIM' in str_limpa or 'CEPFINAL' in str_limpa: return 'CEPFIM'
+    
     if t in ['BASE', 'BASE ENTREGA', 'ABRANGENCIA 1P E FULL']: return 'BASE'
     if t in ['CLASSIFICACAO DE RISCO SINCLOG', 'RISCO SINCLOG']: return 'RISCO SINCLOG'
     if t in ['CLASSIFICACAO DE RISCO ATUAL', 'RISCO', 'RISCO FINANCEIRO', 'CLASSIFICACAO DE RISCO']: return 'RISCO'
@@ -249,14 +226,17 @@ def carregar_malhas_vivas():
     
     def achar_aba_alvo_nomes(nomes_abas):
         abas_limpas = [aba for aba in nomes_abas if not any(x in aba.upper() for x in ['EXCLU', 'INCLU', 'TROCA', 'RESPOSTAS'])]
+        
         for aba in abas_limpas:
             t = aba.upper()
             if 'MAGALOG ATUALIZADA' in t or 'TABELA GRUPO 1P' in t or 'TABELA GRUPO 3P' in t:
                 return aba
+                
         for aba in abas_limpas:
             t = aba.upper()
             if 'ABRANG' in t or 'TABELA' in t or '3P' in t or '1P' in t:
                 return aba
+                
         return abas_limpas[0] if abas_limpas else nomes_abas[0]
 
     def ler_excel_robusto(file_id):
@@ -266,13 +246,17 @@ def carregar_malhas_vivas():
             nomes_abas = [ws.title for ws in planilha.worksheets()]
             nome_alvo = achar_aba_alvo_nomes(nomes_abas)
             aba_alvo = planilha.worksheet(nome_alvo)
+            
             dados = aba_alvo.get_all_values()
             df_bruto = pd.DataFrame(dados)
+            
         except Exception:
             fh = download_bulletproof(drive_service, file_id)
             xls = pd.ExcelFile(fh)
+            
             nomes_abas = xls.sheet_names
             nome_alvo = achar_aba_alvo_nomes(nomes_abas)
+            
             df_bruto = xls.parse(sheet_name=nome_alvo, header=None)
             del xls
             fh.close()
@@ -280,10 +264,13 @@ def carregar_malhas_vivas():
 
         idx = localizar_cabecalho(df_bruto)
         df = df_bruto.iloc[idx+1:].copy()
+        
         colunas_originais = df_bruto.iloc[idx].values.tolist()
         df.columns = colunas_originais
+        
         mapa_reverso = {normalizar_colunas_depara(c): c for c in colunas_originais}
         ordem_exata = list(dict.fromkeys(colunas_originais))
+        
         del df_bruto
         gc.collect() 
         
@@ -316,6 +303,8 @@ def salvar_chunks_excel_streaming(chunks_list, cols_originais, mapa_reverso):
     ws = wb.create_sheet('MALHA_ATUALIZADA')
     
     primeiro = True
+    nome_original_cepinc = mapa_reverso.get('CEPINC', 'CEPINC')
+    
     for df_chunk in chunks_list:
         if df_chunk is None or df_chunk.empty:
             continue
@@ -323,11 +312,12 @@ def salvar_chunks_excel_streaming(chunks_list, cols_originais, mapa_reverso):
         if 'CEPINC' in df_chunk.columns: df_chunk['CEPINC'] = df_chunk['CEPINC'].apply(formatar_cep)
         if 'CEPFIM' in df_chunk.columns: df_chunk['CEPFIM'] = df_chunk['CEPFIM'].apply(formatar_cep)
         
-        if 'CEP_MATH' in df_chunk.columns:
-            df_chunk = df_chunk.sort_values('CEP_MATH')
-            df_chunk = df_chunk.drop(columns=['CEP_MATH', 'CEP_MATH_INI', 'CEP_MATH_FIM'], errors='ignore')
-            
+        df_chunk = df_chunk.drop(columns=['CEP_MATH', 'CEP_MATH_FIM'], errors='ignore')
         df_chunk = df_chunk.rename(columns=mapa_reverso)
+        
+        if nome_original_cepinc in df_chunk.columns:
+            df_chunk = df_chunk.sort_values(by=nome_original_cepinc)
+            
         cols_finais = [c for c in cols_originais if c in df_chunk.columns]
         df_chunk = df_chunk[cols_finais]
         
@@ -343,73 +333,86 @@ def salvar_chunks_excel_streaming(chunks_list, cols_originais, mapa_reverso):
     return output_buffer
 
 # -------------------------------------------------------------------------
-# NOVO MOTOR CIRÚRGICO 1P (INTEGRAÇÃO COMPLETA: DIRETO LM + BASE 'TOTAL')
+# MOTOR DEFINITIVO 1P: CORREÇÃO TOTAL DE CHAVES E PRESERVAÇÃO DE SELLERS
 # -------------------------------------------------------------------------
 def processar_malha_1p(df_lm_nova, df_1p_antiga, col_origem, cols_originais, mapa_reverso, nome_col_cepinc='CEPINC', nome_col_cepfim='CEPFIM'):
+    
     df_lm_nova['CEP_MATH'] = df_lm_nova[nome_col_cepinc].apply(limpar_cep_matematico)
     df_lm_nova['CEP_MATH_FIM'] = df_lm_nova[nome_col_cepfim].apply(limpar_cep_matematico)
-    df_lm_esqueleto = df_lm_nova[['CEP_MATH', 'CEPINC', 'CEPFIM', 'CEP_MATH_FIM']].copy().sort_values('CEP_MATH').reset_index(drop=True)
+    df_lm_esqueleto = df_lm_nova[['CEP_MATH', 'CEP_MATH_FIM', 'CEPINC', 'CEPFIM']].copy().sort_values('CEP_MATH').reset_index(drop=True)
     
-    df_1p_antiga['CEP_MATH_INI'] = df_1p_antiga[nome_col_cepinc].apply(limpar_cep_matematico)
+    lm_starts = df_lm_esqueleto['CEP_MATH'].values
+    lm_ends = df_lm_esqueleto['CEP_MATH_FIM'].values
+    
+    df_1p_antiga['CEP_MATH'] = df_1p_antiga[nome_col_cepinc].apply(limpar_cep_matematico)
     df_1p_antiga['CEP_MATH_FIM'] = df_1p_antiga[nome_col_cepfim].apply(limpar_cep_matematico)
     
     col_origem_valida = col_origem if col_origem in df_1p_antiga.columns else next((c for c in df_1p_antiga.columns if 'ORIGEM' in c.upper() or 'CD' in c.upper()), df_1p_antiga.columns[0])
-    col_base_valida = next((c for c in df_1p_antiga.columns if 'BASE' in c.upper()), None)
-    
-    padrao_redespacho = r'^(X[A-Z]{2}|TOTAL)$'
-    nome_original_cepinc = mapa_reverso.get('CEPINC', 'CEPINC')
+    origens = sorted([o for o in df_1p_antiga[col_origem_valida].unique() if pd.notna(o) and str(o).strip() != ''], key=str)
     
     lista_chunks_finais = []
-    origens = sorted([o for o in df_1p_antiga[col_origem_valida].unique() if pd.notna(o) and str(o).strip() != ''], key=str)
     
     for origem in origens:
         df_orig = df_1p_antiga[df_1p_antiga[col_origem_valida] == origem].copy().sort_values('CEP_MATH')
         origem_str = normalizar_texto_chave(origem)
         
-        # CASO A: CD ESTRITAMENTE LOCAL (2650 -> Preserva exatamente as 21 faixas)
+        # 1. CD ESTRITAMENTE LOCAL (2650 -> Preserva rigorosamente as 21 faixas)
         if '2650' in origem_str:
             lista_chunks_finais.append(df_orig)
             del df_orig
             gc.collect()
             continue
             
-        # Separa Direto e Redespacho (TOTAL + XUF)
-        if col_base_valida:
-            mask_red = df_orig[col_base_valida].astype(str).str.strip().str.upper().str.match(padrao_redespacho, na=False)
-            df_red = df_orig[mask_red].copy()
-            df_dir = df_orig[~mask_red].copy()
+        # 2. SELLERS DEDICADOS (Época, Kabum, Netshoes, Netshoes RLE, Netshoes Aéreo)
+        elif any(s in origem_str for s in ['EPOCA', 'KABUM', 'NETSHOES']):
+            linhas_seller = []
+            for _, row in df_orig.iterrows():
+                p_ini = row['CEP_MATH']
+                p_fim = row['CEP_MATH_FIM']
+                
+                idx_l = np.searchsorted(lm_ends, p_ini, side='left')
+                idx_r = np.searchsorted(lm_starts, p_fim, side='right')
+                
+                quebras = []
+                for idx in range(idx_l, idx_r):
+                    sub_i = max(p_ini, lm_starts[idx])
+                    sub_f = min(p_fim, lm_ends[idx])
+                    if sub_i <= sub_f:
+                        quebras.append((sub_i, sub_f))
+                        
+                if len(quebras) > 1:
+                    for q_ini, q_fim in quebras:
+                        r_nova = row.copy()
+                        r_nova['CEPINC'] = formatar_cep(q_ini)
+                        r_nova['CEPFIM'] = formatar_cep(q_fim)
+                        r_nova['CEP_MATH'] = q_ini
+                        linhas_seller.append(r_nova)
+                else:
+                    linhas_seller.append(row)
+                    
+            df_seller_final = pd.DataFrame(linhas_seller)
+            lista_chunks_finais.append(df_seller_final)
+            del df_orig
+            gc.collect()
+            continue
+            
+        # 3. CDS NACIONAIS PADRÃO (50, 94, 300, 350, 490, 550, 590, 991, 996, 1100, 1250, 1500, 2500, 2900, 5200, 5350, 490 AEREO)
+        # Todos esses CDs recebem exatamente as 8.368 linhas da LM e herdam seus atributos locais
         else:
-            df_red = pd.DataFrame()
-            df_dir = df_orig.copy()
+            cols_drop = [c for c in ['CEPINC', 'CEPFIM', 'CEP_MATH_FIM'] if c in df_orig.columns]
+            df_orig_limpa = df_orig.drop(columns=cols_drop, errors='ignore').drop_duplicates(subset=['CEP_MATH'], keep='last')
             
-        # Atualiza a parte Direta da malha aplicando a nova LM
-        cols_drop = [c for c in ['CEPINC', 'CEPFIM', 'CEP_MATH_FIM'] if c in df_dir.columns]
-        df_dir_limpo = df_dir.drop(columns=cols_drop, errors='ignore').drop_duplicates(subset=['CEP_MATH'], keep='last')
-        
-        df_chunk_dir = pd.merge_asof(
-            df_lm_esqueleto[['CEP_MATH', 'CEPINC', 'CEPFIM']],
-            df_dir_limpo,
-            on='CEP_MATH',
-            direction='backward'
-        )
-        df_chunk_dir[col_origem_valida] = origem
-        
-        # CASO B: NETSHOES AÉREO (Mantém exclusivamente a cobertura restrita de Aéreo)
-        if 'AEREO' in origem_str and '490' not in origem_str:
-            ceps_aereo = set(df_dir['CEP_MATH'].values)
-            df_chunk_dir = df_chunk_dir[df_chunk_dir['CEP_MATH'].isin(ceps_aereo)]
-            
-        # Reintegra o Redespacho (as 114 faixas de TOTAL + XUFs da Época + 048/049 da Netshoes)
-        if not df_red.empty:
-            df_chunk_total = pd.concat([df_chunk_dir, df_red], ignore_index=True)
-        else:
-            df_chunk_total = df_chunk_dir
-            
-        lista_chunks_finais.append(df_chunk_total)
-        
-        del df_orig
-        del df_chunk_dir
-        gc.collect()
+            df_cd_nacional = pd.merge_asof(
+                df_lm_esqueleto[['CEP_MATH', 'CEPINC', 'CEPFIM']],
+                df_orig_limpa,
+                on='CEP_MATH',
+                direction='backward'
+            )
+            df_cd_nacional[col_origem_valida] = origem
+            lista_chunks_finais.append(df_cd_nacional)
+            del df_orig
+            del df_orig_limpa
+            gc.collect()
         
     return salvar_chunks_excel_streaming(lista_chunks_finais, cols_originais, mapa_reverso)
 
@@ -571,7 +574,7 @@ with st.sidebar:
             st.markdown(prompt)
             
         with st.chat_message("assistant"):
-            with st.spinner("Agent thinking..."):
+            with st.spinner("Agent pensando..."):
                 try:
                     import google.generativeai as genai
                     chave_gemini = st.secrets.get("GEMINI_API_KEY", "").strip()
@@ -817,7 +820,6 @@ with tab_consolidado:
             MAX_LINHAS_EXCEL = 950000
             lote_atual, linhas_acumuladas, total_linhas_geradas = 1, 0, 0
             dfs_lote, arquivos_salvos = [], []
-            
             dash_clientes, dash_estado_stats = set(), []
             total_arqs = len(arquivos_para_processar)
             
@@ -930,7 +932,7 @@ with tab_consolidado:
                 with col_mapa:
                     st.markdown("#### 🗺️ Densidade de Cobertura por Estado")
                     df_dash['latitude'] = df_dash['ESTADO'].map(lambda x: COORD_ESTADOS.get(x, [None, None])[0])
-                    df_dash['longitude'] = df_dash['ESTADO'].map(lambda x: COORD_ESTADOS.get(x, [None, None])[1])
+                    df_dash['longitude'] = df_dash['ESTADO'].map(lambda x: COORD_ESTADOS.get(x, [None, None]))
                     df_mapa = df_dash.dropna(subset=['latitude', 'longitude']).copy()
                     if not df_mapa.empty:
                         df_mapa['size'] = (df_mapa['faixas'] / df_mapa['faixas'].max()) * 15000
@@ -1096,12 +1098,9 @@ with tab_quebra:
                 st.warning(f"⚠️ **Diferença Encontrada!** A planilha LM possui **{linhas_lm}** faixas base, enquanto a amostra do 1P/3P possui **{linhas_amostra_1p}**. Deseja sincronizar e aplicar a herança de SLAs?")
                 
                 if st.button("⚡ Executar Intersecção e Gerar Arquivos"):
-                    with st.spinner("Processando malhas com motor de streaming e regras de sellers..."):
+                    with st.spinner("Processando malhas com motor definitivo e regras de sellers..."):
                         
-                        # Processamento 1P calibrado com foto prévia por CD + preservação de sellers + reintegração TOTAL
                         out_1p = processar_malha_1p(df_lm, df_1p, col_origem=col_origem_1p, cols_originais=ordem_1p, mapa_reverso=mapa_1p)
-                        
-                        # Processamento 3P homologado
                         out_3p = processar_malha_3p(df_lm, df_3p, col_origem=col_origem_3p, cols_originais=ordem_3p, mapa_reverso=mapa_3p)
                         
                         st.session_state.buffer_1p = out_1p
