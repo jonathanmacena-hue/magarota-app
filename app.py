@@ -800,4 +800,78 @@ with tab_consolidado:
                     if 'UNNAMED' in c_up or c_up_norm in lixo_norm or c_sem in [l.replace('?', '') for l in lixo_norm]: continue
                     colunas_limpas.append(c)
                 
-                df_cons = df_cons[colunas
+                df_cons = df_cons[colunas_limpas]
+                colunas_para_limpar = ['Prazo 3P Puro', 'Prazo 3P + 1', 'CD Origem (3P)', 'PRAZO TOTAL', 'CEPINC', 'CEPFIM', 'IBGE']
+                for col in colunas_para_limpar:
+                    if col in df_cons.columns:
+                        df_cons[col] = df_cons[col].astype(str).str.replace(r'\.0$', '', regex=True).replace('nan', '')
+                        
+                data_atual = datetime.now().strftime('%Y%m%d_%H%M')
+                nome_csv = f'Visao_Completa_Abrangencias_{mes_alvo_cons}_{data_atual}_PARTE{numero_lote}.csv'
+                df_cons.to_csv(nome_csv, index=False, sep=';', encoding='utf-8-sig')
+                media_csv = MediaFileUpload(nome_csv, mimetype='text/csv')
+                drive_service.files().create(body={'name': nome_csv, 'parents': [pasta_saida_ui.strip()]}, media_body=media_csv, supportsAllDrives=True).execute()
+                os.remove(nome_csv)
+                return len(df_cons), nome_csv
+
+            for i, arq in enumerate(arquivos_para_processar):
+                pct = 10 + (((i + 1) / total_arqs) * 80)
+                progress_container.markdown(animacao_caminhao(pct, f"Lendo: {arq['nome']}"), unsafe_allow_html=True)
+                try:
+                    fh = download_bulletproof(drive_service, arq['id'])
+                    
+                    if arq['nome'].upper().endswith('.CSV'):
+                        try:
+                            df_oficial = pd.read_csv(fh, sep=';', encoding='utf-8-sig', on_bad_lines='skip')
+                            if len(df_oficial.columns) < 2:
+                                fh.seek(0)
+                                df_oficial = pd.read_csv(fh, sep=',', encoding='utf-8-sig', on_bad_lines='skip')
+                        except:
+                            fh.seek(0)
+                            df_oficial = pd.read_csv(fh, sep=';', encoding='latin1', on_bad_lines='skip')
+                    else:
+                        df_bruto = pd.read_excel(fh, header=None, sheet_name=None)
+                        nome_aba = next((aba for aba in df_bruto.keys() if 'abrang' in unicodedata.normalize('NFKD', aba.lower()).encode('ASCII', 'ignore').decode('utf-8')), None)
+                        if not nome_aba: continue
+                        df_aba = df_bruto[nome_aba]
+                        idx_cabecalho = localizar_cabecalho(df_aba)
+                        fh.seek(0)
+                        df_oficial = pd.read_excel(fh, header=idx_cabecalho, sheet_name=nome_aba)
+                    
+                    df_oficial.dropna(axis=1, how='all', inplace=True)
+                    col_cep_temp = next((c for c in df_oficial.columns if 'CEP' in str(c).upper()), None)
+                    if col_cep_temp: df_oficial.dropna(subset=[col_cep_temp], inplace=True)
+                    
+                    df_oficial.columns = [normalizar_colunas_depara(c) for c in df_oficial.columns]
+                    df_oficial.insert(0, 'NOME_DO_ARQUIVO', arq['nome'])
+                    
+                    dash_clientes.add(arq['nome'])
+                    if 'ESTADO' in df_oficial.columns:
+                        col_prz = next((c for c in df_oficial.columns if 'PRAZO TOTAL' in c or 'PRAZO' in c), None)
+                        temp_dash = df_oficial[['ESTADO']].copy()
+                        temp_dash['PRAZO'] = pd.to_numeric(df_oficial[col_prz], errors='coerce').fillna(0) if col_prz else 0
+                        agg = temp_dash.groupby('ESTADO').agg(faixas=('ESTADO', 'count'), soma_prazo=('PRAZO', 'sum')).reset_index()
+                        dash_estado_stats.append(agg)
+                    
+                    if linhas_acumuladas + len(df_oficial) > MAX_LINHAS_EXCEL and linhas_acumuladas > 0:
+                        progress_container.markdown(animacao_caminhao(pct, f"Salvando Parte {lote_atual} no Drive..."), unsafe_allow_html=True)
+                        ls, cam = salvar_fatia(dfs_lote, lote_atual)
+                        total_linhas_geradas += ls
+                        arquivos_salvos.append(cam)
+                        lote_atual += 1
+                        dfs_lote = []
+                        linhas_acumuladas = 0
+                        
+                    dfs_lote.append(df_oficial)
+                    linhas_acumuladas += len(df_oficial)
+                except Exception as e:
+                    st.error(f"Erro ao ler {arq['nome']}: {e}")
+            
+            if dfs_lote:
+                progress_container.markdown(animacao_caminhao(95, f"Salvando última fatia no Drive..."), unsafe_allow_html=True)
+                ls, cam = salvar_fatia(dfs_lote, lote_atual)
+                total_linhas_geradas += ls
+                arquivos_salvos.append(cam)
+                    
+            progress_container.empty()
+            st.success(f"✅ CONSOLIDAÇÃO CONCLUÍDA! {total_linhas_gerada
