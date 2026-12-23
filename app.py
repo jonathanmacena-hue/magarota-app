@@ -13,7 +13,7 @@ import unicodedata
 from datetime import datetime
 import warnings
 import time
-import gc  # Adicionado para limpeza de memória profunda (Big Data)
+import gc
 
 warnings.filterwarnings('ignore')
 
@@ -282,84 +282,94 @@ def carregar_malhas_vivas():
 
 
 # -------------------------------------------------------------------------
-# NOVO MOTOR CHUNK_SYNC: Limpador de Regex, Ordem Alfabética e LM no Controle
+# NOVO MOTOR CHUNK_SYNC (Blindado Contra Traços e Quedas de Aba Vazia)
 # -------------------------------------------------------------------------
 def processar_origem_chunk(df_lm_nova, df_base_antiga, col_origem, cols_originais, mapa_reverso, nome_col_cepinc='CEPINC'):
     
-    # 1. Filtro Regex anti-traços (Impede que '01000-000' vire erro e mate o cálculo)
-    df_lm_nova['CEP_MATH'] = pd.to_numeric(df_lm_nova[nome_col_cepinc].astype(str).str.replace(r'\D', '', regex=True), errors='coerce').fillna(0).astype('int64')
-    df_base_antiga['CEP_MATH'] = pd.to_numeric(df_base_antiga[nome_col_cepinc].astype(str).str.replace(r'\D', '', regex=True), errors='coerce').fillna(0).astype('int64')
+    # Função matemática pura para CEP (Ignora qualquer texto/traço)
+    def limpar_cep_matematico(valor):
+        if pd.isna(valor): return 0
+        v = str(valor).replace('.0', '').strip()
+        v = re.sub(r'\D', '', v)  # Remove tudo que não for número
+        if v == '': return 0
+        try: return int(v)
+        except: return 0
+
+    df_lm_nova['CEP_MATH'] = df_lm_nova[nome_col_cepinc].apply(limpar_cep_matematico)
+    df_base_antiga['CEP_MATH'] = df_base_antiga[nome_col_cepinc].apply(limpar_cep_matematico)
     
-    # 2. A LM dita a quantidade de linhas e as quebras (Esqueleto principal)
+    # LM como Esqueleto (Regra Combinada)
     df_lm_esqueleto = df_lm_nova[['CEP_MATH', 'CEPINC', 'CEPFIM']].copy()
     df_lm_esqueleto = df_lm_esqueleto.sort_values('CEP_MATH')
     
     df_base_antiga = df_base_antiga.sort_values('CEP_MATH')
     
+    # Procura a coluna de origem verdadeira
+    col_origem_valida = col_origem if col_origem in df_base_antiga.columns else None
+    if not col_origem_valida:
+        col_origem_valida = next((c for c in df_base_antiga.columns if 'ORIGEM' in c.upper() or 'CD' in c.upper() or 'BASE' in c.upper()), df_base_antiga.columns[0])
+    
+    origens = sorted([o for o in df_base_antiga[col_origem_valida].unique() if pd.notna(o) and str(o).strip() != ''], key=str)
+    
     output_buffer = io.BytesIO()
     with pd.ExcelWriter(output_buffer, engine='openpyxl') as writer:
         
-        # O usuário pediu classificado por Origem, então ordenamos o array alfabeticamente
-        origens = sorted([o for o in df_base_antiga[col_origem].unique() if pd.notna(o)])
-        primeiro_chunk = True
-        
-        # Pega o nome original exato da coluna de CEP Inicial da malha (ex: 'CEP INICIAL' ou 'CEPINC')
-        nome_original_cepinc = mapa_reverso.get('CEPINC', 'CEPINC')
-        
-        for origem in origens:
-            df_origem_filtrada = df_base_antiga[df_base_antiga[col_origem] == origem].copy()
+        # COLETE SALVA-VIDAS: Evita o erro "At least one sheet must be visible"
+        if len(origens) == 0:
+            df_base_antiga.to_excel(writer, index=False, sheet_name='MALHA_ATUALIZADA')
+        else:
+            primeiro_chunk = True
+            nome_original_cepinc = mapa_reverso.get('CEPINC', 'CEPINC')
             
-            # Limpa colunas de CEP da base antiga para não colidirem com os novos CEPs ditados pela LM
-            cols_to_drop = [c for c in ['CEPINC', 'CEPFIM'] if c in df_origem_filtrada.columns]
-            df_origem_limpa = df_origem_filtrada.drop(columns=cols_to_drop, errors='ignore')
-            
-            # Remove duplicatas matemáticas para o merge_asof fluir perfeito
-            df_origem_limpa = df_origem_limpa.drop_duplicates(subset=['CEP_MATH'], keep='last')
-            
-            # MERGE ASOF CORRETO: Esquerda (LM) puxando os valores e exclusividades do 1P/3P (Direita)
-            df_chunk = pd.merge_asof(
-                df_lm_esqueleto, 
-                df_origem_limpa, 
-                on='CEP_MATH', 
-                direction='backward'
-            )
-            
-            # Garante que a origem (CD) está preenchida após o cruzamento
-            df_chunk[col_origem] = origem
-            
-            # Formata os CEPs bonitinhos com o traço novamente (00000-000)
-            df_chunk['CEPINC'] = df_chunk['CEPINC'].apply(formatar_cep)
-            df_chunk['CEPFIM'] = df_chunk['CEPFIM'].apply(formatar_cep)
-            
-            # Apaga a coluna de cálculos matemáticos para não sujar sua tabela
-            df_chunk = df_chunk.drop(columns=['CEP_MATH'], errors='ignore')
-            
-            # Devolve as colunas com a nomenclatura original e preserva os campos exclusivos
-            df_chunk = df_chunk.rename(columns=mapa_reverso)
-            
-            # O usuário pediu classificado por CEP Inicial dentro da Origem (Ordem exata)
-            if nome_original_cepinc in df_chunk.columns:
-                df_chunk = df_chunk.sort_values(by=nome_original_cepinc)
+            for origem in origens:
+                df_origem_filtrada = df_base_antiga[df_base_antiga[col_origem_valida] == origem].copy()
                 
-            # Filtra e reconstrói as colunas exatamente na mesma ordem em que o arquivo entrou
-            colunas_finais = [c for c in cols_originais if c in df_chunk.columns]
-            df_chunk = df_chunk[colunas_finais]
-            
-            df_chunk.to_excel(
-                writer, 
-                index=False, 
-                sheet_name='MALHA_ATUALIZADA', 
-                startrow=writer.sheets['MALHA_ATUALIZADA'].max_row if not primeiro_chunk else 0,
-                header=primeiro_chunk
-            )
-            
-            primeiro_chunk = False
-            
-            # Garbage Collector varrendo a sujeira da memória a cada iteração
-            del df_origem_filtrada
-            del df_origem_limpa
-            del df_chunk
-            gc.collect()
+                # Remove os CEPs antigos do 1P/3P para não colidir
+                cols_to_drop = [c for c in ['CEPINC', 'CEPFIM'] if c in df_origem_filtrada.columns]
+                df_origem_limpa = df_origem_filtrada.drop(columns=cols_to_drop, errors='ignore')
+                df_origem_limpa = df_origem_limpa.drop_duplicates(subset=['CEP_MATH'], keep='last')
+                
+                # CRUZAMENTO MESTRE (LM ditando as regras)
+                df_chunk = pd.merge_asof(
+                    df_lm_esqueleto, 
+                    df_origem_limpa, 
+                    on='CEP_MATH', 
+                    direction='backward'
+                )
+                
+                df_chunk[col_origem_valida] = origem
+                
+                # Formata o CEP lindo com o traço novamente
+                if 'CEPINC' in df_chunk.columns: df_chunk['CEPINC'] = df_chunk['CEPINC'].apply(formatar_cep)
+                if 'CEPFIM' in df_chunk.columns: df_chunk['CEPFIM'] = df_chunk['CEPFIM'].apply(formatar_cep)
+                
+                df_chunk = df_chunk.drop(columns=['CEP_MATH'], errors='ignore')
+                
+                # RESTAURA A IDENTIDADE (Nomes Originais)
+                df_chunk = df_chunk.rename(columns=mapa_reverso)
+                
+                # Ordena pelo CEP Inicial dentro da origem
+                if nome_original_cepinc in df_chunk.columns:
+                    df_chunk = df_chunk.sort_values(by=nome_original_cepinc)
+                    
+                # RESTAURA A ORDEM EXATA DAS COLUNAS
+                colunas_finais = [c for c in cols_originais if c in df_chunk.columns]
+                df_chunk = df_chunk[colunas_finais]
+                
+                df_chunk.to_excel(
+                    writer, 
+                    index=False, 
+                    sheet_name='MALHA_ATUALIZADA', 
+                    startrow=writer.sheets['MALHA_ATUALIZADA'].max_row if not primeiro_chunk else 0,
+                    header=primeiro_chunk
+                )
+                
+                primeiro_chunk = False
+                
+                del df_origem_filtrada
+                del df_origem_limpa
+                del df_chunk
+                gc.collect()
 
     output_buffer.seek(0)
     return output_buffer
