@@ -169,7 +169,6 @@ def carregar_bases_referencia():
         
     return df_3p, df_coleta, df_depara
 
-
 # ==========================================
 # 4. FUNÇÕES DE NEGÓCIO E NORMALIZAÇÃO
 # ==========================================
@@ -177,6 +176,14 @@ def formatar_cep(cep_bruto):
     if pd.isna(cep_bruto): return ""
     cep_str = str(cep_bruto).replace('.0', '').strip()
     return ''.join(filter(str.isdigit, cep_str)).zfill(8)[:5] + "-" + ''.join(filter(str.isdigit, cep_str)).zfill(8)[5:]
+
+def limpar_cep_matematico(valor):
+    if pd.isna(valor): return 0
+    v = str(valor).replace('.0', '').strip()
+    v = re.sub(r'\D', '', v)
+    if v == '': return 0
+    try: return int(v)
+    except: return 0
 
 def normalizar_colunas_depara(nome_coluna):
     if pd.isna(nome_coluna): return "UNNAMED"
@@ -280,31 +287,22 @@ def carregar_malhas_vivas():
     
     return df_lm, df_1p, df_3p, ordem_1p, mapa_1p, ordem_3p, mapa_3p
 
-
 # -------------------------------------------------------------------------
-# NOVO MOTOR CHUNK_SYNC (Blindado Contra Traços e Quedas de Aba Vazia)
+# MOTOR DE CHUNK INTELIGENTE (COM PRESERVAÇÃO DE REDESPACHO PARA O 1P)
 # -------------------------------------------------------------------------
-def processar_origem_chunk(df_lm_nova, df_base_antiga, col_origem, cols_originais, mapa_reverso, nome_col_cepinc='CEPINC'):
+def processar_origem_chunk(df_lm_nova, df_base_antiga, col_origem, cols_originais, mapa_reverso, is_1p=False, nome_col_cepinc='CEPINC'):
     
-    # Função matemática pura para CEP (Ignora qualquer texto/traço)
-    def limpar_cep_matematico(valor):
-        if pd.isna(valor): return 0
-        v = str(valor).replace('.0', '').strip()
-        v = re.sub(r'\D', '', v)  # Remove tudo que não for número
-        if v == '': return 0
-        try: return int(v)
-        except: return 0
-
     df_lm_nova['CEP_MATH'] = df_lm_nova[nome_col_cepinc].apply(limpar_cep_matematico)
     df_base_antiga['CEP_MATH'] = df_base_antiga[nome_col_cepinc].apply(limpar_cep_matematico)
+    if 'CEPFIM' in df_base_antiga.columns:
+        df_base_antiga['CEP_MATH_FIM'] = df_base_antiga['CEPFIM'].apply(limpar_cep_matematico)
     
-    # LM como Esqueleto (Regra Combinada)
     df_lm_esqueleto = df_lm_nova[['CEP_MATH', 'CEPINC', 'CEPFIM']].copy()
+    df_lm_esqueleto['CEP_MATH_FIM'] = df_lm_esqueleto['CEPFIM'].apply(limpar_cep_matematico)
     df_lm_esqueleto = df_lm_esqueleto.sort_values('CEP_MATH')
     
     df_base_antiga = df_base_antiga.sort_values('CEP_MATH')
     
-    # Procura a coluna de origem verdadeira
     col_origem_valida = col_origem if col_origem in df_base_antiga.columns else None
     if not col_origem_valida:
         col_origem_valida = next((c for c in df_base_antiga.columns if 'ORIGEM' in c.upper() or 'CD' in c.upper() or 'BASE' in c.upper()), df_base_antiga.columns[0])
@@ -314,45 +312,89 @@ def processar_origem_chunk(df_lm_nova, df_base_antiga, col_origem, cols_originai
     output_buffer = io.BytesIO()
     with pd.ExcelWriter(output_buffer, engine='openpyxl') as writer:
         
-        # COLETE SALVA-VIDAS: Evita o erro "At least one sheet must be visible"
         if len(origens) == 0:
             df_base_antiga.to_excel(writer, index=False, sheet_name='MALHA_ATUALIZADA')
         else:
             primeiro_chunk = True
             nome_original_cepinc = mapa_reverso.get('CEPINC', 'CEPINC')
+            padrao_redespacho = r'^(X[A-Z]{2}|TOTAL)$'
             
             for origem in origens:
                 df_origem_filtrada = df_base_antiga[df_base_antiga[col_origem_valida] == origem].copy()
                 
-                # Remove os CEPs antigos do 1P/3P para não colidir
-                cols_to_drop = [c for c in ['CEPINC', 'CEPFIM'] if c in df_origem_filtrada.columns]
-                df_origem_limpa = df_origem_filtrada.drop(columns=cols_to_drop, errors='ignore')
+                # ========================================================
+                # TRATAMENTO ESPECIAL DE REDESPACHO PARA O 1P (CORREIOS / TOTAL)
+                # ========================================================
+                df_redespacho_ajustado = pd.DataFrame()
+                
+                if is_1p and 'BASE' in df_origem_filtrada.columns:
+                    mask_redespacho = df_origem_filtrada['BASE'].astype(str).str.strip().str.upper().str.match(padrao_redespacho, na=False)
+                    df_redespacho = df_origem_filtrada[mask_redespacho].copy()
+                    df_origem_direto = df_origem_filtrada[~mask_redespacho].copy()
+                    
+                    if not df_redespacho.empty:
+                        # Resolução de conflito: ajusta limites de Correios/TOTAL caso Direto tenha entrado
+                        limites_direto = df_lm_esqueleto[['CEP_MATH', 'CEP_MATH_FIM']].values
+                        linhas_redespacho_validas = []
+                        
+                        for _, row_red in df_redespacho.iterrows():
+                            r_ini = row_red['CEP_MATH']
+                            r_fim = row_red.get('CEP_MATH_FIM', r_ini)
+                            suprimida = False
+                            
+                            # Checa colisão com faixas diretas
+                            for d_ini, d_fim in limites_direto:
+                                if d_ini <= r_fim and d_fim >= r_ini:
+                                    if d_ini <= r_ini and d_fim >= r_fim:
+                                        suprimida = True
+                                        break
+                                    elif d_ini <= r_ini <= d_fim < r_fim:
+                                        r_ini = d_fim + 1
+                                    elif r_ini < d_ini <= r_fim <= d_fim:
+                                        r_fim = d_ini - 1
+                                        
+                            if not suprimida and r_ini <= r_fim:
+                                row_red_ajustada = row_red.copy()
+                                row_red_ajustada['CEPINC'] = formatar_cep(r_ini)
+                                row_red_ajustada['CEPFIM'] = formatar_cep(r_fim)
+                                row_red_ajustada['CEP_MATH'] = r_ini
+                                linhas_redespacho_validas.append(row_red_ajustada)
+                                
+                        if linhas_redespacho_validas:
+                            df_redespacho_ajustado = pd.DataFrame(linhas_redespacho_validas)
+                            
+                    df_origem_processar = df_origem_direto
+                else:
+                    df_origem_processar = df_origem_filtrada
+                    
+                # Cruzamento normal da malha Direta com a LM
+                cols_to_drop = [c for c in ['CEPINC', 'CEPFIM', 'CEP_MATH_FIM'] if c in df_origem_processar.columns]
+                df_origem_limpa = df_origem_processar.drop(columns=cols_to_drop, errors='ignore')
                 df_origem_limpa = df_origem_limpa.drop_duplicates(subset=['CEP_MATH'], keep='last')
                 
-                # CRUZAMENTO MESTRE (LM ditando as regras)
-                df_chunk = pd.merge_asof(
-                    df_lm_esqueleto, 
+                df_chunk_direto = pd.merge_asof(
+                    df_lm_esqueleto.drop(columns=['CEP_MATH_FIM'], errors='ignore'), 
                     df_origem_limpa, 
                     on='CEP_MATH', 
                     direction='backward'
                 )
                 
-                df_chunk[col_origem_valida] = origem
+                df_chunk_direto[col_origem_valida] = origem
+                if 'CEPINC' in df_chunk_direto.columns: df_chunk_direto['CEPINC'] = df_chunk_direto['CEPINC'].apply(formatar_cep)
+                if 'CEPFIM' in df_chunk_direto.columns: df_chunk_direto['CEPFIM'] = df_chunk_direto['CEPFIM'].apply(formatar_cep)
                 
-                # Formata o CEP lindo com o traço novamente
-                if 'CEPINC' in df_chunk.columns: df_chunk['CEPINC'] = df_chunk['CEPINC'].apply(formatar_cep)
-                if 'CEPFIM' in df_chunk.columns: df_chunk['CEPFIM'] = df_chunk['CEPFIM'].apply(formatar_cep)
-                
-                df_chunk = df_chunk.drop(columns=['CEP_MATH'], errors='ignore')
-                
-                # RESTAURA A IDENTIDADE (Nomes Originais)
+                # Concatena o Direto atualizado com o Redespacho preservado
+                if not df_redespacho_ajustado.empty:
+                    df_chunk = pd.concat([df_chunk_direto, df_redespacho_ajustado], ignore_index=True)
+                else:
+                    df_chunk = df_chunk_direto
+                    
+                df_chunk = df_chunk.drop(columns=['CEP_MATH', 'CEP_MATH_FIM'], errors='ignore')
                 df_chunk = df_chunk.rename(columns=mapa_reverso)
                 
-                # Ordena pelo CEP Inicial dentro da origem
                 if nome_original_cepinc in df_chunk.columns:
                     df_chunk = df_chunk.sort_values(by=nome_original_cepinc)
                     
-                # RESTAURA A ORDEM EXATA DAS COLUNAS
                 colunas_finais = [c for c in cols_originais if c in df_chunk.columns]
                 df_chunk = df_chunk[colunas_finais]
                 
@@ -367,13 +409,11 @@ def processar_origem_chunk(df_lm_nova, df_base_antiga, col_origem, cols_originai
                 primeiro_chunk = False
                 
                 del df_origem_filtrada
-                del df_origem_limpa
                 del df_chunk
                 gc.collect()
 
     output_buffer.seek(0)
     return output_buffer
-
 
 def gerar_proposta(cliente, cd_origem, base_origem, uf_origem, cidade_origem, hora_coleta, regra_prazo, servico_sinclog):
     drive_service, gc_client = autenticar_robo()
@@ -760,288 +800,4 @@ with tab_consolidado:
                     if 'UNNAMED' in c_up or c_up_norm in lixo_norm or c_sem in [l.replace('?', '') for l in lixo_norm]: continue
                     colunas_limpas.append(c)
                 
-                df_cons = df_cons[colunas_limpas]
-                colunas_para_limpar = ['Prazo 3P Puro', 'Prazo 3P + 1', 'CD Origem (3P)', 'PRAZO TOTAL', 'CEPINC', 'CEPFIM', 'IBGE']
-                for col in colunas_para_limpar:
-                    if col in df_cons.columns:
-                        df_cons[col] = df_cons[col].astype(str).str.replace(r'\.0$', '', regex=True).replace('nan', '')
-                        
-                data_atual = datetime.now().strftime('%Y%m%d_%H%M')
-                nome_csv = f'Visao_Completa_Abrangencias_{mes_alvo_cons}_{data_atual}_PARTE{numero_lote}.csv'
-                df_cons.to_csv(nome_csv, index=False, sep=';', encoding='utf-8-sig')
-                media_csv = MediaFileUpload(nome_csv, mimetype='text/csv')
-                drive_service.files().create(body={'name': nome_csv, 'parents': [pasta_saida_ui.strip()]}, media_body=media_csv, supportsAllDrives=True).execute()
-                os.remove(nome_csv)
-                return len(df_cons), nome_csv
-
-            for i, arq in enumerate(arquivos_para_processar):
-                pct = 10 + (((i + 1) / total_arqs) * 80)
-                progress_container.markdown(animacao_caminhao(pct, f"Lendo: {arq['nome']}"), unsafe_allow_html=True)
-                try:
-                    fh = download_bulletproof(drive_service, arq['id'])
-                    
-                    if arq['nome'].upper().endswith('.CSV'):
-                        try:
-                            df_oficial = pd.read_csv(fh, sep=';', encoding='utf-8-sig', on_bad_lines='skip')
-                            if len(df_oficial.columns) < 2:
-                                fh.seek(0)
-                                df_oficial = pd.read_csv(fh, sep=',', encoding='utf-8-sig', on_bad_lines='skip')
-                        except:
-                            fh.seek(0)
-                            df_oficial = pd.read_csv(fh, sep=';', encoding='latin1', on_bad_lines='skip')
-                    else:
-                        df_bruto = pd.read_excel(fh, header=None, sheet_name=None)
-                        nome_aba = next((aba for aba in df_bruto.keys() if 'abrang' in unicodedata.normalize('NFKD', aba.lower()).encode('ASCII', 'ignore').decode('utf-8')), None)
-                        if not nome_aba: continue
-                        df_aba = df_bruto[nome_aba]
-                        idx_cabecalho = localizar_cabecalho(df_aba)
-                        fh.seek(0)
-                        df_oficial = pd.read_excel(fh, header=idx_cabecalho, sheet_name=nome_aba)
-                    
-                    df_oficial.dropna(axis=1, how='all', inplace=True)
-                    col_cep_temp = next((c for c in df_oficial.columns if 'CEP' in str(c).upper()), None)
-                    if col_cep_temp: df_oficial.dropna(subset=[col_cep_temp], inplace=True)
-                    
-                    df_oficial.columns = [normalizar_colunas_depara(c) for c in df_oficial.columns]
-                    df_oficial.insert(0, 'NOME_DO_ARQUIVO', arq['nome'])
-                    
-                    dash_clientes.add(arq['nome'])
-                    if 'ESTADO' in df_oficial.columns:
-                        col_prz = next((c for c in df_oficial.columns if 'PRAZO TOTAL' in c or 'PRAZO' in c), None)
-                        temp_dash = df_oficial[['ESTADO']].copy()
-                        temp_dash['PRAZO'] = pd.to_numeric(df_oficial[col_prz], errors='coerce').fillna(0) if col_prz else 0
-                        agg = temp_dash.groupby('ESTADO').agg(faixas=('ESTADO', 'count'), soma_prazo=('PRAZO', 'sum')).reset_index()
-                        dash_estado_stats.append(agg)
-                    
-                    if linhas_acumuladas + len(df_oficial) > MAX_LINHAS_EXCEL and linhas_acumuladas > 0:
-                        progress_container.markdown(animacao_caminhao(pct, f"Salvando Parte {lote_atual} no Drive..."), unsafe_allow_html=True)
-                        ls, cam = salvar_fatia(dfs_lote, lote_atual)
-                        total_linhas_geradas += ls
-                        arquivos_salvos.append(cam)
-                        lote_atual += 1
-                        dfs_lote = []
-                        linhas_acumuladas = 0
-                        
-                    dfs_lote.append(df_oficial)
-                    linhas_acumuladas += len(df_oficial)
-                except Exception as e:
-                    st.error(f"Erro ao ler {arq['nome']}: {e}")
-            
-            if dfs_lote:
-                progress_container.markdown(animacao_caminhao(95, f"Salvando última fatia no Drive..."), unsafe_allow_html=True)
-                ls, cam = salvar_fatia(dfs_lote, lote_atual)
-                total_linhas_geradas += ls
-                arquivos_salvos.append(cam)
-                    
-            progress_container.empty()
-            st.success(f"✅ CONSOLIDAÇÃO CONCLUÍDA! {total_linhas_geradas:,} faixas processadas e salvas em {len(arquivos_salvos)} arquivo(s) CSV no Drive.")
-            
-            if dash_estado_stats:
-                st.markdown("---")
-                st.subheader("📊 Raio-X da Malha (Dashboards de BI)")
-                df_dash = pd.concat(dash_estado_stats).groupby('ESTADO').sum().reset_index()
-                df_dash['ESTADO'] = df_dash['ESTADO'].astype(str).str.upper().str.strip().str[:2]
-                df_dash = df_dash[df_dash['ESTADO'].isin(COORD_ESTADOS.keys())]
-                
-                total_faixas = df_dash['faixas'].sum()
-                prazo_medio_nacional = (df_dash['soma_prazo'].sum() / total_faixas) if total_faixas > 0 else 0
-                df_dash['Prazo Médio (Dias)'] = (df_dash['soma_prazo'] / df_dash['faixas']).round(1)
-                
-                c1, c2, c3 = st.columns(3)
-                c1.metric("📌 Total de Arquivos", f"{len(dash_clientes)}")
-                c2.metric("📦 Volume de Faixas (CEPs)", f"{total_faixas:,}".replace(',','.'))
-                c3.metric("⏱️ Prazo Médio (SLA)", f"{prazo_medio_nacional:.1f} dias")
-                
-                st.markdown("<br>", unsafe_allow_html=True)
-                col_mapa, col_tabela = st.columns(2)
-                with col_mapa:
-                    st.markdown("#### 🗺️ Densidade de Cobertura por Estado")
-                    df_dash['latitude'] = df_dash['ESTADO'].map(lambda x: COORD_ESTADOS.get(x, [None, None])[0])
-                    df_dash['longitude'] = df_dash['ESTADO'].map(lambda x: COORD_ESTADOS.get(x, [None, None]))
-                    df_mapa = df_dash.dropna(subset=['latitude', 'longitude']).copy()
-                    if not df_mapa.empty:
-                        df_mapa['size'] = (df_mapa['faixas'] / df_mapa['faixas'].max()) * 15000
-                        st.map(df_mapa, size='size', color='#0080FF', zoom=3)
-                with col_tabela:
-                    st.markdown("#### 🏆 Ranking de Volume")
-                    df_ranking = df_dash[['ESTADO', 'faixas', 'Prazo Médio (Dias)']].sort_values('faixas', ascending=False)
-                    df_ranking.rename(columns={'faixas': 'Qtd de Faixas'}, inplace=True)
-                    st.dataframe(df_ranking, hide_index=True, use_container_width=True)
-
-# ----------------------------------------
-# MÓDULO 4: PAREAMENTO GEOCOM
-# ----------------------------------------
-with tab_geocom:
-    st.write("Resolva buracos na malha fazendo o cruzamento de CEPs para descobrir a GEOCOM exata ou o vizinho mais próximo.")
-    
-    st.info("📦 **PASSO 1:** Faça o upload do arquivo ALVO e do arquivo de REFERÊNCIA.")
-    
-    col_alvo, col_ref = st.columns(2)
-    with col_alvo:
-        arq_alvo = st.file_uploader("Upload do Arquivo ALVO (.xlsx)", type=['xlsx'])
-    with col_ref:
-        arq_ref = st.file_uploader("Upload do Arquivo de REFERÊNCIA (.xlsx)", type=['xlsx'])
-        
-    if st.button("⚙️ Iniciar Pareamento Automático", type="primary"):
-        if arq_alvo and arq_ref:
-            with st.spinner("Lendo arquivos e calculando matriz de distâncias..."):
-                try:
-                    df_alvo = pd.read_excel(arq_alvo)
-                    df_ref = pd.read_excel(arq_ref)
-                    
-                    df_alvo.columns = df_alvo.columns.str.strip().str.upper()
-                    df_ref.columns = df_ref.columns.str.strip().str.upper()
-                    
-                    colunas_cep = ['CEP INICIAL', 'CEP FINAL']
-                    falta_coluna = False
-                    
-                    for col in colunas_cep:
-                        if col not in df_alvo.columns:
-                            st.error(f"❌ Coluna '{col}' não encontrada no arquivo ALVO.")
-                            falta_coluna = True
-                        if col not in df_ref.columns:
-                            st.error(f"❌ Coluna '{col}' não encontrada no arquivo de REFERÊNCIA.")
-                            falta_coluna = True
-                            
-                    if not falta_coluna:
-                        for col in colunas_cep:
-                            df_alvo[col] = pd.to_numeric(df_alvo[col], errors='coerce')
-                            df_ref[col] = pd.to_numeric(df_ref[col], errors='coerce')
-                            
-                        df_alvo = df_alvo.dropna(subset=['CEP INICIAL', 'CEP FINAL']).copy()
-                        df_ref = df_ref.dropna(subset=['CEP INICIAL', 'CEP FINAL', 'GEOCOM']).copy()
-                        
-                        ref_limpa = df_ref[['CEP INICIAL', 'CEP FINAL', 'GEOCOM']].sort_values('CEP INICIAL').reset_index(drop=True)
-                        alvo_ordenado = df_alvo.sort_values('CEP INICIAL').reset_index(drop=True)
-                        
-                        # ETAPA 1: MATCH DIRETO / CONTIDO
-                        df_merge = pd.merge_asof(
-                            alvo_ordenado,
-                            ref_limpa,
-                            on='CEP INICIAL',
-                            suffixes=('', '_REF'),
-                            direction='backward'
-                        )
-                        
-                        cond_contido = (df_merge['CEP FINAL'] <= df_merge['CEP FINAL_REF'])
-                        df_merge['GEOCOM_FINAL'] = np.where(cond_contido, df_merge['GEOCOM_REF'], None)
-                        df_merge['METODO_MATCH'] = np.where(cond_contido, 'MATCH_DIRETO', None)
-                        
-                        # ETAPA 2: PROXIMIDADE POR PONTO DE PARTIDA
-                        cond_inicial_dentro = df_merge['GEOCOM_FINAL'].isna() & (df_merge['CEP INICIAL'] <= df_merge['CEP FINAL_REF'])
-                        df_merge.loc[cond_inicial_dentro, 'GEOCOM_FINAL'] = df_merge.loc[cond_inicial_dentro, 'GEOCOM_REF']
-                        df_merge.loc[cond_inicial_dentro, 'METODO_MATCH'] = 'SOBREPOSICAO_FAIXA'
-                        
-                        # ETAPA 3: VIZINHO MAIS PRÓXIMO
-                        linhas_vazias = df_merge['GEOCOM_FINAL'].isna()
-                        total_vazios = linhas_vazias.sum()
-                        
-                        if total_vazios > 0:
-                            ref_ceps_ini = ref_limpa['CEP INICIAL'].values
-                            ref_geocoms = ref_limpa['GEOCOM'].values
-                            
-                            def achar_mais_proximo(cep_alvo):
-                                idx_proximo = np.abs(ref_ceps_ini - cep_alvo).argmin()
-                                return ref_geocoms[idx_proximo]
-                                
-                            df_merge.loc[linhas_vazias, 'GEOCOM_FINAL'] = df_merge.loc[linhas_vazias, 'CEP INICIAL'].apply(achar_mais_proximo)
-                            df_merge.loc[linhas_vazias, 'METODO_MATCH'] = 'VIZINHO_MAIS_PROXIMO'
-                            
-                        # LIMPEZA FINAL
-                        if 'GEOCOM' in df_merge.columns:
-                            df_merge = df_merge.drop(columns=['GEOCOM'])
-                            
-                        df_merge = df_merge.rename(columns={'GEOCOM_FINAL': 'GEOCOM', 'METODO_MATCH': 'STATUS_GEOCOM'})
-                        df_merge = df_merge.drop(columns=['CEP FINAL_REF', 'GEOCOM_REF'], errors='ignore')
-                        
-                        # Preparando o arquivo de saída
-                        output = io.BytesIO()
-                        with pd.ExcelWriter(output, engine='openpyxl') as writer:
-                            df_merge.to_excel(writer, index=False, sheet_name='GEOCOM_PROCESSADO')
-                        output.seek(0)
-                        
-                        st.success(f"✅ Sucesso! {len(df_merge)} linhas processadas. Sem linhas vazias.")
-                        
-                        col_result, col_btn = st.columns(2)
-                        with col_result:
-                            st.write("📈 Resumo de Atribuição de GEOCOM:")
-                            resumo = df_merge['STATUS_GEOCOM'].value_counts().reset_index()
-                            resumo.columns = ['Status do Pareamento', 'Qtd de Linhas']
-                            st.dataframe(resumo, hide_index=True)
-                            
-                        with col_btn:
-                            st.write("📥 Baixe seu arquivo pronto:")
-                            st.download_button(
-                                label="⬇️ Baixar Relatório Processado", 
-                                data=output, 
-                                file_name="BASE_PROCESSADA_COM_GEOCOM.xlsx", 
-                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-                                type="primary"
-                            )
-                except Exception as e:
-                    st.error(f"❌ Erro ao processar os arquivos: {e}")
-        else:
-            st.warning("⚠️ Você precisa anexar os DOIS arquivos (Alvo e Referência) para iniciar o cruzamento.")
-
-# ----------------------------------------
-# MÓDULO 5: QUEBRA DE MALHA (LIVE LM -> 1P/3P)
-# ----------------------------------------
-with tab_quebra:
-    st.write("Sincronize as alterações (quebras) de faixa de CEP feitas na LM para as planilhas de 1P e 3P automaticamente.")
-    
-    if 'analisar_malhas_clicado' not in st.session_state:
-        st.session_state.analisar_malhas_clicado = False
-    if 'arquivos_gerados' not in st.session_state:
-        st.session_state.arquivos_gerados = False
-    if 'buffer_1p' not in st.session_state:
-        st.session_state.buffer_1p = None
-    if 'buffer_3p' not in st.session_state:
-        st.session_state.buffer_3p = None
-        
-    if st.button("🔄 Conectar e Analisar Malhas (LM vs 1P/3P)", type="primary"):
-        st.session_state.analisar_malhas_clicado = True
-        st.session_state.arquivos_gerados = False 
-        
-    if st.session_state.analisar_malhas_clicado and not st.session_state.arquivos_gerados:
-        progress_container = st.empty()
-        progress_container.markdown(animacao_caminhao(20, "Conectando ao Google Sheets e baixando malhas..."), unsafe_allow_html=True)
-        
-        try:
-            df_lm, df_1p, df_3p, ordem_1p, mapa_1p, ordem_3p, mapa_3p = carregar_malhas_vivas()
-            progress_container.markdown(animacao_caminhao(60, "Calculando intersecção de CEPs (Diff)..."), unsafe_allow_html=True)
-            
-            linhas_lm = len(df_lm)
-            col_origem_1p = next((c for c in df_1p.columns if 'ORIGEM CD' in c), 'ORIGEM CD')
-            col_origem_3p = next((c for c in df_3p.columns if 'ORIGEM' in c), 'ORIGEM')
-            
-            amostra_1p = df_1p[df_1p[col_origem_1p] == df_1p[col_origem_1p].iloc[0]]
-            linhas_amostra_1p = len(amostra_1p)
-            
-            progress_container.empty()
-            
-            if linhas_lm != linhas_amostra_1p:
-                st.warning(f"⚠️ **Diferença Encontrada!** A planilha LM possui **{linhas_lm}** faixas base, enquanto a amostra do 1P/3P possui **{linhas_amostra_1p}**. Deseja sincronizar e aplicar a herança de SLAs?")
-                
-                if st.button("⚡ Executar Intersecção e Gerar Arquivos"):
-                    with st.spinner("Multiplicando origens e herdando prazos... Isso pode levar alguns segundos..."):
-                        
-                        out_1p = processar_origem_chunk(df_lm, df_1p, col_origem=col_origem_1p, cols_originais=ordem_1p, mapa_reverso=mapa_1p)
-                        out_3p = processar_origem_chunk(df_lm, df_3p, col_origem=col_origem_3p, cols_originais=ordem_3p, mapa_reverso=mapa_3p)
-                        
-                        st.session_state.buffer_1p = out_1p
-                        st.session_state.buffer_3p = out_3p
-                        st.session_state.arquivos_gerados = True
-                        
-                        st.rerun() 
-            else:
-                st.info("✅ Tudo Sincronizado! A LM, 1P e 3P estão com a mesma quantidade de quebras de CEP no momento.")
-                
-        except Exception as e:
-            progress_container.empty()
-            st.error(f"❌ Ocorreu um erro ao processar as malhas: {e}")
-            
-    if st.session_state.get('arquivos_gerados'):
-        st.success("✅ Malhas processadas com sucesso! Arquivos em memória gerados, suas planilhas originais NÃO foram tocadas.")
-        c1, c2 = st.columns(2)
-        c1.download_button("⬇️ Baixar 1P Sincronizado", data=st.session_state.buffer_1p, file_name="1P_ATUALIZADO.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
-        c2.download_button("⬇️ Baixar 3P Sincronizado", data=st.session_state.buffer_3p, file_name="3P_ATUALIZADO.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
+                df_cons = df_cons[colunas
