@@ -874,4 +874,214 @@ with tab_consolidado:
                 arquivos_salvos.append(cam)
                     
             progress_container.empty()
-            st.success(f"✅ CONSOLIDAÇÃO CONCLUÍDA! {total_linhas_gerada
+            st.success(f"✅ CONSOLIDAÇÃO CONCLUÍDA! {total_linhas_geradas:,} faixas processadas e salvas em {len(arquivos_salvos)} arquivo(s) CSV no Drive.")
+            
+            if dash_estado_stats:
+                st.markdown("---")
+                st.subheader("📊 Raio-X da Malha (Dashboards de BI)")
+                df_dash = pd.concat(dash_estado_stats).groupby('ESTADO').sum().reset_index()
+                df_dash['ESTADO'] = df_dash['ESTADO'].astype(str).str.upper().str.strip().str[:2]
+                df_dash = df_dash[df_dash['ESTADO'].isin(COORD_ESTADOS.keys())]
+                
+                total_faixas = df_dash['faixas'].sum()
+                prazo_medio_nacional = (df_dash['soma_prazo'].sum() / total_faixas) if total_faixas > 0 else 0
+                df_dash['Prazo Médio (Dias)'] = (df_dash['soma_prazo'] / df_dash['faixas']).round(1)
+                
+                c1, c2, c3 = st.columns(3)
+                c1.metric("📌 Total de Arquivos", f"{len(dash_clientes)}")
+                c2.metric("📦 Volume de Faixas (CEPs)", f"{total_faixas:,}".replace(',','.'))
+                c3.metric("⏱️ Prazo Médio (SLA)", f"{prazo_medio_nacional:.1f} dias")
+                
+                st.markdown("<br>", unsafe_allow_html=True)
+                col_mapa, col_tabela = st.columns(2)
+                with col_mapa:
+                    st.markdown("#### 🗺️ Densidade de Cobertura por Estado")
+                    df_dash['latitude'] = df_dash['ESTADO'].map(lambda x: COORD_ESTADOS.get(x, [None, None])[0])
+                    df_dash['longitude'] = df_dash['ESTADO'].map(lambda x: COORD_ESTADOS.get(x, [None, None]))
+                    df_mapa = df_dash.dropna(subset=['latitude', 'longitude']).copy()
+                    if not df_mapa.empty:
+                        df_mapa['size'] = (df_mapa['faixas'] / df_mapa['faixas'].max()) * 15000
+                        st.map(df_mapa, size='size', color='#0080FF', zoom=3)
+                with col_tabela:
+                    st.markdown("#### 🏆 Ranking de Volume")
+                    df_ranking = df_dash[['ESTADO', 'faixas', 'Prazo Médio (Dias)']].sort_values('faixas', ascending=False)
+                    df_ranking.rename(columns={'faixas': 'Qtd de Faixas'}, inplace=True)
+                    st.dataframe(df_ranking, hide_index=True, use_container_width=True)
+
+# ----------------------------------------
+# MÓDULO 4: PAREAMENTO GEOCOM
+# ----------------------------------------
+with tab_geocom:
+    st.write("Resolva buracos na malha fazendo o cruzamento de CEPs para descobrir a GEOCOM exata ou o vizinho mais próximo.")
+    
+    st.info("📦 **PASSO 1:** Faça o upload do arquivo ALVO e do arquivo de REFERÊNCIA.")
+    
+    col_alvo, col_ref = st.columns(2)
+    with col_alvo:
+        arq_alvo = st.file_uploader("Upload do Arquivo ALVO (.xlsx)", type=['xlsx'])
+    with col_ref:
+        arq_ref = st.file_uploader("Upload do Arquivo de REFERÊNCIA (.xlsx)", type=['xlsx'])
+        
+    if st.button("⚙️ Iniciar Pareamento Automático", type="primary"):
+        if arq_alvo and arq_ref:
+            with st.spinner("Lendo arquivos e calculando matriz de distâncias..."):
+                try:
+                    df_alvo = pd.read_excel(arq_alvo)
+                    df_ref = pd.read_excel(arq_ref)
+                    
+                    df_alvo.columns = df_alvo.columns.str.strip().str.upper()
+                    df_ref.columns = df_ref.columns.str.strip().str.upper()
+                    
+                    colunas_cep = ['CEP INICIAL', 'CEP FINAL']
+                    falta_coluna = False
+                    
+                    for col in colunas_cep:
+                        if col not in df_alvo.columns:
+                            st.error(f"❌ Coluna '{col}' não encontrada no arquivo ALVO.")
+                            falta_coluna = True
+                        if col not in df_ref.columns:
+                            st.error(f"❌ Coluna '{col}' não encontrada no arquivo de REFERÊNCIA.")
+                            falta_coluna = True
+                            
+                    if not falta_coluna:
+                        for col in colunas_cep:
+                            df_alvo[col] = pd.to_numeric(df_alvo[col], errors='coerce')
+                            df_ref[col] = pd.to_numeric(df_ref[col], errors='coerce')
+                            
+                        df_alvo = df_alvo.dropna(subset=['CEP INICIAL', 'CEP FINAL']).copy()
+                        df_ref = df_ref.dropna(subset=['CEP INICIAL', 'CEP FINAL', 'GEOCOM']).copy()
+                        
+                        ref_limpa = df_ref[['CEP INICIAL', 'CEP FINAL', 'GEOCOM']].sort_values('CEP INICIAL').reset_index(drop=True)
+                        alvo_ordenado = df_alvo.sort_values('CEP INICIAL').reset_index(drop=True)
+                        
+                        # ETAPA 1: MATCH DIRETO / CONTIDO
+                        df_merge = pd.merge_asof(
+                            alvo_ordenado,
+                            ref_limpa,
+                            on='CEP INICIAL',
+                            suffixes=('', '_REF'),
+                            direction='backward'
+                        )
+                        
+                        cond_contido = (df_merge['CEP FINAL'] <= df_merge['CEP FINAL_REF'])
+                        df_merge['GEOCOM_FINAL'] = np.where(cond_contido, df_merge['GEOCOM_REF'], None)
+                        df_merge['METODO_MATCH'] = np.where(cond_contido, 'MATCH_DIRETO', None)
+                        
+                        # ETAPA 2: PROXIMIDADE POR PONTO DE PARTIDA
+                        cond_inicial_dentro = df_merge['GEOCOM_FINAL'].isna() & (df_merge['CEP INICIAL'] <= df_merge['CEP FINAL_REF'])
+                        df_merge.loc[cond_inicial_dentro, 'GEOCOM_FINAL'] = df_merge.loc[cond_inicial_dentro, 'GEOCOM_REF']
+                        df_merge.loc[cond_inicial_dentro, 'METODO_MATCH'] = 'SOBREPOSICAO_FAIXA'
+                        
+                        # ETAPA 3: VIZINHO MAIS PRÓXIMO
+                        linhas_vazias = df_merge['GEOCOM_FINAL'].isna()
+                        total_vazios = linhas_vazias.sum()
+                        
+                        if total_vazios > 0:
+                            ref_ceps_ini = ref_limpa['CEP INICIAL'].values
+                            ref_geocoms = ref_limpa['GEOCOM'].values
+                            
+                            def achar_mais_proximo(cep_alvo):
+                                idx_proximo = np.abs(ref_ceps_ini - cep_alvo).argmin()
+                                return ref_geocoms[idx_proximo]
+                                
+                            df_merge.loc[linhas_vazias, 'GEOCOM_FINAL'] = df_merge.loc[linhas_vazias, 'CEP INICIAL'].apply(achar_mais_proximo)
+                            df_merge.loc[linhas_vazias, 'METODO_MATCH'] = 'VIZINHO_MAIS_PROXIMO'
+                            
+                        # LIMPEZA FINAL
+                        if 'GEOCOM' in df_merge.columns:
+                            df_merge = df_merge.drop(columns=['GEOCOM'])
+                            
+                        df_merge = df_merge.rename(columns={'GEOCOM_FINAL': 'GEOCOM', 'METODO_MATCH': 'STATUS_GEOCOM'})
+                        df_merge = df_merge.drop(columns=['CEP FINAL_REF', 'GEOCOM_REF'], errors='ignore')
+                        
+                        # Preparando o arquivo de saída
+                        output = io.BytesIO()
+                        with pd.ExcelWriter(output, engine='openpyxl') as writer:
+                            df_merge.to_excel(writer, index=False, sheet_name='GEOCOM_PROCESSADO')
+                        output.seek(0)
+                        
+                        st.success(f"✅ Sucesso! {len(df_merge)} linhas processadas. Sem linhas vazias.")
+                        
+                        col_result, col_btn = st.columns(2)
+                        with col_result:
+                            st.write("📈 Resumo de Atribuição de GEOCOM:")
+                            resumo = df_merge['STATUS_GEOCOM'].value_counts().reset_index()
+                            resumo.columns = ['Status do Pareamento', 'Qtd de Linhas']
+                            st.dataframe(resumo, hide_index=True)
+                            
+                        with col_btn:
+                            st.write("📥 Baixe seu arquivo pronto:")
+                            st.download_button(
+                                label="⬇️ Baixar Relatório Processado", 
+                                data=output, 
+                                file_name="BASE_PROCESSADA_COM_GEOCOM.xlsx", 
+                                mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                                type="primary"
+                            )
+                except Exception as e:
+                    st.error(f"❌ Erro ao processar os arquivos: {e}")
+        else:
+            st.warning("⚠️ Você precisa anexar os DOIS arquivos (Alvo e Referência) para iniciar o cruzamento.")
+
+# ----------------------------------------
+# MÓDULO 5: QUEBRA DE MALHA (LIVE LM -> 1P/3P)
+# ----------------------------------------
+with tab_quebra:
+    st.write("Sincronize as alterações (quebras) de faixa de CEP feitas na LM para as planilhas de 1P e 3P automaticamente.")
+    
+    if 'analisar_malhas_clicado' not in st.session_state:
+        st.session_state.analisar_malhas_clicado = False
+    if 'arquivos_gerados' not in st.session_state:
+        st.session_state.arquivos_gerados = False
+    if 'buffer_1p' not in st.session_state:
+        st.session_state.buffer_1p = None
+    if 'buffer_3p' not in st.session_state:
+        st.session_state.buffer_3p = None
+        
+    if st.button("🔄 Conectar e Analisar Malhas (LM vs 1P/3P)", type="primary"):
+        st.session_state.analisar_malhas_clicado = True
+        st.session_state.arquivos_gerados = False 
+        
+    if st.session_state.analisar_malhas_clicado and not st.session_state.arquivos_gerados:
+        progress_container = st.empty()
+        progress_container.markdown(animacao_caminhao(20, "Conectando ao Google Sheets e baixando malhas..."), unsafe_allow_html=True)
+        
+        try:
+            df_lm, df_1p, df_3p, ordem_1p, mapa_1p, ordem_3p, mapa_3p = carregar_malhas_vivas()
+            progress_container.markdown(animacao_caminhao(60, "Calculando intersecção de CEPs (Diff)..."), unsafe_allow_html=True)
+            
+            linhas_lm = len(df_lm)
+            col_origem_1p = next((c for c in df_1p.columns if 'ORIGEM CD' in c), 'ORIGEM CD')
+            col_origem_3p = next((c for c in df_3p.columns if 'ORIGEM' in c), 'ORIGEM')
+            
+            amostra_1p = df_1p[df_1p[col_origem_1p] == df_1p[col_origem_1p].iloc[0]]
+            linhas_amostra_1p = len(amostra_1p)
+            
+            progress_container.empty()
+            
+            if linhas_lm != linhas_amostra_1p:
+                st.warning(f"⚠️ **Diferença Encontrada!** A planilha LM possui **{linhas_lm}** faixas base, enquanto a amostra do 1P/3P possui **{linhas_amostra_1p}**. Deseja sincronizar e aplicar a herança de SLAs?")
+                
+                if st.button("⚡ Executar Intersecção e Gerar Arquivos"):
+                    with st.spinner("Multiplicando origens, preservando redespacho e herdando prazos..."):
+                        
+                        out_1p = processar_origem_chunk(df_lm, df_1p, col_origem=col_origem_1p, cols_originais=ordem_1p, mapa_reverso=mapa_1p, is_1p=True)
+                        out_3p = processar_origem_chunk(df_lm, df_3p, col_origem=col_origem_3p, cols_originais=ordem_3p, mapa_reverso=mapa_3p, is_1p=False)
+                        
+                        st.session_state.buffer_1p = out_1p
+                        st.session_state.buffer_3p = out_3p
+                        st.session_state.arquivos_gerados = True
+                        
+                        st.rerun() 
+            else:
+                st.info("✅ Tudo Sincronizado! A LM, 1P e 3P estão com a mesma quantidade de quebras de CEP no momento.")
+                
+        except Exception as e:
+            progress_container.empty()
+            st.error(f"❌ Ocorreu um erro ao processar as malhas: {e}")
+            
+    if st.session_state.get('arquivos_gerados'):
+        st.success("✅ Malhas processadas com sucesso! Arquivos em memória gerados, suas planilhas originais NÃO foram tocadas.")
+        c1, c2 = st.columns(2)
+        c1.download_button("⬇️ Baixar 1P Sincronizado", data=st.session_state.buffer_1p, file_name="1P_ATUALIZADO.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
+        c2.download_button("⬇️ Baixar 3P Sincronizado", data=st.session_state.buffer_3p, file_name="3P_ATUALIZADO.xlsx", mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", use_container_width=True)
