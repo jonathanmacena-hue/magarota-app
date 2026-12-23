@@ -250,11 +250,21 @@ def carregar_malhas_vivas():
 
         idx = localizar_cabecalho(df_bruto)
         df = df_bruto.iloc[idx+1:].copy()
-        df.columns = df_bruto.iloc[idx].values
+        
+        # Tirando a "fotografia" da ordem e dos nomes originais
+        colunas_originais = df_bruto.iloc[idx].values.tolist()
+        df.columns = colunas_originais
+        
+        # Criando um dicionário reverso para restaurar os nomes no final (Padrão -> Original)
+        mapa_reverso = {normalizar_colunas_depara(c): c for c in colunas_originais}
+        
+        # Removendo colunas vazias duplicadas para garantir o dicionário
+        ordem_exata = list(dict.fromkeys(colunas_originais))
         
         del df_bruto
         gc.collect() 
         
+        # Normaliza internamente para a matemática funcionar
         df.columns = [normalizar_colunas_depara(c) for c in df.columns]
         df = df.loc[:, ~df.columns.duplicated()].copy()
         
@@ -263,37 +273,35 @@ def carregar_malhas_vivas():
             df = df[df['CEPINC'].astype(str).str.strip() != '']
             df = df[df['CEPINC'].astype(str).str.upper() != 'NONE']
             
-        # Compressão extrema para Big Data RAM
         for col in df.columns:
             if df[col].dtype == 'object' and df[col].nunique() < 1000:
                 df[col] = df[col].astype('category')
                 
-        return df
+        # Devolvemos o df junto com sua "fotografia" original
+        return df, ordem_exata, mapa_reverso
         
-    df_1p = ler_excel_robusto(ID_MALHA_1P)
-    df_3p = ler_excel_robusto(ID_MALHA_3P)
-    df_lm = ler_excel_robusto(ID_MALHA_LM)
+    df_1p, ordem_1p, mapa_1p = ler_excel_robusto(ID_MALHA_1P)
+    df_3p, ordem_3p, mapa_3p = ler_excel_robusto(ID_MALHA_3P)
+    df_lm, ordem_lm, mapa_lm = ler_excel_robusto(ID_MALHA_LM)
     
-    return df_lm, df_1p, df_3p
+    return df_lm, df_1p, df_3p, ordem_1p, mapa_1p, ordem_3p, mapa_3p
 
 
 # -------------------------------------------------------------------------
-# NOVO MOTOR CHUNK_SYNC: Preserva exclusividades do 1P e roda sem OOM Killer
+# NOVO MOTOR CHUNK_SYNC: Preserva Exclusividades, Formatos e Ordem Original
 # -------------------------------------------------------------------------
-def processar_origem_chunk(df_lm_nova, df_base_antiga, col_origem, nome_col_cepinc='CEPINC'):
-    """
-    Processa a base original (1P ou 3P) como ESQUELETO PRINCIPAL, herdando
-    todas as faixas e colunas originais, e aponta para a LM apenas para
-    ajustar os limites de CEPINC e CEPFIM via intersecção (Merge Asof invertido).
-    Gera o Excel em lote (Chunk) para economizar RAM.
-    """
+def processar_origem_chunk(df_lm_nova, df_base_antiga, col_origem, cols_originais, mapa_reverso, nome_col_cepinc='CEPINC'):
+    
+    # 1. Garante a matemática (int64)
     df_lm_nova['CEP_MATH'] = pd.to_numeric(df_lm_nova[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
     df_base_antiga['CEP_MATH'] = pd.to_numeric(df_base_antiga[nome_col_cepinc], errors='coerce').fillna(0).astype('int64')
     
     df_lm_nova = df_lm_nova.sort_values('CEP_MATH')
     df_base_antiga = df_base_antiga.sort_values('CEP_MATH')
     
-    # Prepara o arquivo Excel intermediário para não estourar a memória
+    # 2. Pega APENAS os CEPs da LM, todo o resto será herdado do 1P/3P
+    df_lm_enxuta = df_lm_nova[['CEP_MATH', 'CEPINC', 'CEPFIM']].copy()
+    
     output_buffer = io.BytesIO()
     with pd.ExcelWriter(output_buffer, engine='openpyxl') as writer:
         
@@ -303,29 +311,41 @@ def processar_origem_chunk(df_lm_nova, df_base_antiga, col_origem, nome_col_cepi
         for origem in origens:
             if pd.isna(origem): continue
             
-            # Filtra a origem e mantém TODAS as colunas originais dela (inclusive as exclusivas do 1P)
             df_origem_filtrada = df_base_antiga[df_base_antiga[col_origem] == origem].copy()
             
-            # O Merge Asof Invertido: 
-            # Mantemos o esqueleto da origem (esquerda) e puxamos da LM (direita)
-            # apenas para ver se a LM dita um novo "CEPINC" ou "CEPFIM" para aquela faixa
+            # Cruzamento Inteligente: Traz os CEPs novos da LM para a linha correspondente do 1P/3P
             df_chunk = pd.merge_asof(
                 df_origem_filtrada, 
-                df_lm_nova[['CEP_MATH', 'CEPINC', 'CEPFIM']], 
+                df_lm_enxuta, 
                 on='CEP_MATH', 
-                direction='nearest', # Acha a faixa mais aderente
+                direction='nearest', 
                 suffixes=('_ORIG', '')
             )
             
-            # Se a LM tem um CEP atualizado para a faixa, ele substitui
+            # Atualiza os limites de CEP
             if 'CEPINC' in df_chunk.columns and 'CEPINC_ORIG' in df_chunk.columns:
                 df_chunk['CEPINC'] = df_chunk['CEPINC'].fillna(df_chunk['CEPINC_ORIG'])
                 df_chunk['CEPFIM'] = df_chunk['CEPFIM'].fillna(df_chunk['CEPFIM_ORIG'])
                 df_chunk = df_chunk.drop(columns=['CEPINC_ORIG', 'CEPFIM_ORIG', 'CEP_MATH'], errors='ignore')
             else:
                 df_chunk = df_chunk.drop(columns=['CEP_MATH'], errors='ignore')
-                
-            # Salva o chunk dentro do Excel
+            
+            # ====================================================
+            # 3. RESTAURAÇÃO DE IDENTIDADE E FORMATAÇÃO (O SEGREDO)
+            # ====================================================
+            
+            # A. Formata os CEPs com zeros e traço (00000-000)
+            if 'CEPINC' in df_chunk.columns: df_chunk['CEPINC'] = df_chunk['CEPINC'].apply(formatar_cep)
+            if 'CEPFIM' in df_chunk.columns: df_chunk['CEPFIM'] = df_chunk['CEPFIM'].apply(formatar_cep)
+            
+            # B. Renomeia os cabeçalhos de volta para os nomes exatos do arquivo original
+            df_chunk = df_chunk.rename(columns=mapa_reverso)
+            
+            # C. Filtra e reordena as colunas para ficarem EXATAMENTE na ordem que você mandou
+            colunas_finais = [c for c in cols_originais if c in df_chunk.columns]
+            df_chunk = df_chunk[colunas_finais]
+            
+            # Salva no arquivo fatiado
             df_chunk.to_excel(
                 writer, 
                 index=False, 
@@ -336,7 +356,6 @@ def processar_origem_chunk(df_lm_nova, df_base_antiga, col_origem, nome_col_cepi
             
             primeiro_chunk = False
             
-            # Força limpeza brutal de RAM a cada origem lida
             del df_origem_filtrada
             del df_chunk
             gc.collect()
@@ -970,7 +989,7 @@ with tab_quebra:
         progress_container.markdown(animacao_caminhao(20, "Conectando ao Google Sheets e baixando malhas..."), unsafe_allow_html=True)
         
         try:
-            df_lm, df_1p, df_3p = carregar_malhas_vivas()
+            df_lm, df_1p, df_3p, ordem_1p, mapa_1p, ordem_3p, mapa_3p = carregar_malhas_vivas()
             progress_container.markdown(animacao_caminhao(60, "Calculando intersecção de CEPs (Diff)..."), unsafe_allow_html=True)
             
             linhas_lm = len(df_lm)
@@ -988,8 +1007,8 @@ with tab_quebra:
                 if st.button("⚡ Executar Intersecção e Gerar Arquivos"):
                     with st.spinner("Multiplicando origens e herdando prazos... Isso pode levar alguns segundos..."):
                         
-                        out_1p = processar_origem_chunk(df_lm, df_1p, col_origem=col_origem_1p)
-                        out_3p = processar_origem_chunk(df_lm, df_3p, col_origem=col_origem_3p)
+                        out_1p = processar_origem_chunk(df_lm, df_1p, col_origem=col_origem_1p, cols_originais=ordem_1p, mapa_reverso=mapa_1p)
+                        out_3p = processar_origem_chunk(df_lm, df_3p, col_origem=col_origem_3p, cols_originais=ordem_3p, mapa_reverso=mapa_3p)
                         
                         st.success("✅ Malhas processadas com sucesso! Arquivos em memória gerados, suas planilhas originais NÃO foram tocadas.")
                         
