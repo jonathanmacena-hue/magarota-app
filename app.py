@@ -644,13 +644,13 @@ st.markdown("""
 <br>
 """, unsafe_allow_html=True)
 
-tab_inicio, tab_gerador, tab_auditoria, tab_consolidado, tab_geocom, tab_quebra = st.tabs([
+tab_inicio, tab_gerador, tab_auditoria, tab_consolidado, tab_geocom, tab_atualizacao = st.tabs([
     "🏠 Tela Inicial", 
     "📦 1. Gerador de Propostas", 
     "🔍 2. Auditoria de Arquivos", 
     "📊 3. Super Consolidador",
     "🎯 4. Pareamento GEOCOM",
-    "✂️ 5. Quebra de Malha (Live)"
+    "🔄 5. Atualização 1P e 3P"
 ])
 
 with tab_inicio:
@@ -1069,10 +1069,10 @@ with tab_geocom:
             st.warning("⚠️ Você precisa anexar os DOIS arquivos (Alvo e Referência) para iniciar o cruzamento.")
 
 # ========================================
-# MÓDULO 5: QUEBRA DE MALHA (LIVE LM -> 1P/3P)
+# MÓDULO 5: ATUALIZAÇÃO 1P E 3P
 # ========================================
-with tab_quebra:
-    st.write("Sincronize as alterações (quebras) de faixa de CEP feitas na LM para as planilhas de 1P e 3P automaticamente.")
+with tab_atualizacao:
+    st.write("Sincronize as alterações de faixa de CEP feitas na LM para as planilhas de 1P e 3P automaticamente.")
     
     if 'analisar_malhas_clicado' not in st.session_state:
         st.session_state.analisar_malhas_clicado = False
