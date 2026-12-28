@@ -648,9 +648,9 @@ tab_inicio, tab_gerador, tab_auditoria, tab_consolidado, tab_geocom, tab_quebra 
     "🏠 Tela Inicial", 
     "📦 1. Gerador de Propostas", 
     "🔍 2. Auditoria de Arquivos", 
-    "✅ 3. Super Consolidador",
+    "📊 3. Super Consolidador",
     "🎯 4. Pareamento GEOCOM",
-    "📊 5. Atualização 1P e 3P
+    "✂️ 5. Quebra de Malha (Live)"
 ])
 
 with tab_inicio:
