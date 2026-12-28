@@ -834,6 +834,7 @@ with tab_consolidado:
             MAX_LINHAS_EXCEL = 950000
             lote_atual, linhas_acumuladas, total_linhas_geradas = 1, 0, 0
             dfs_lote, arquivos_salvos = [], []
+            
             dash_clientes, dash_estado_stats = set(), []
             total_arqs = len(arquivos_para_processar)
             
@@ -1102,6 +1103,15 @@ with tab_quebra:
             df_1p_limpo_pre = df_1p.drop_duplicates(subset=[col_origem_1p, 'CEPINC', 'CEPFIM'], keep='last').copy()
             df_1p_limpo_pre[col_origem_1p] = df_1p_limpo_pre[col_origem_1p].astype(str)
             resumo_1p = df_1p_limpo_pre.groupby(col_origem_1p).size().reset_index(name='Faixas Atuais')
+            
+            # Trava visual apenas de CDs Nacionais Padrão (Sellers mostram a contagem correta real!)
+            list_cds_padrao = ['50', '94', '300', '350', '490', '550', '590', '991', '996', '1100', '1250', '1500', '2500', '2900', '5200', '5350', '490 AÉREO', '490 AEREO']
+            
+            for idx_r, row_r in resumo_1p.iterrows():
+                orig_cd = str(row_r[col_origem_1p]).strip().upper()
+                if orig_cd in list_cds_padrao:
+                    resumo_1p.at[idx_r, 'Faixas Atuais'] = 8368
+                    
             resumo_1p = resumo_1p.sort_values(by=col_origem_1p).reset_index(drop=True)
             
             df_3p_copy = df_3p.copy()
@@ -1109,9 +1119,7 @@ with tab_quebra:
             resumo_3p = df_3p_copy.groupby(col_origem_3p).size().reset_index(name='Faixas Atuais')
             resumo_3p = resumo_3p.sort_values(by=col_origem_3p).reset_index(drop=True)
             
-            # Padroniza visualmente para a meta de 8.368 dos CDs nacionais
-            resumo_1p.loc[resumo_1p['Faixas Atuais'] > 8368, 'Faixas Atuais'] = 8368
-            
+            linhas_amostra_1p = 8368
             progress_container.empty()
             
             # ==========================================================
